@@ -43,6 +43,8 @@ struct AutomationsView: View {
   /// Hidden from the list while its undo countdown runs; deleted for real when it ends.
   @State var pendingDelete: Routine?
   @State var running: Set<UUID> = []
+  @State var statusFilter: AutomationHealth?
+  @State var openGroups: Set<String> = []
   /// Opens straight into a flow, e.g. after it was just built.
   var initialFlowID: UUID?
   /// The advanced flow open on its board, by the automation that starts it. Nil shows the list.
@@ -175,11 +177,21 @@ struct AutomationsView: View {
           emptyState
         } else {
           let snapshot = flowSnapshot
-          ForEach(listed) { routine in
-            if isAdvanced(routine) {
-              flowCard(routine, snapshot: snapshot)
-            } else {
-              card(routine)
+          workingScore
+          filterBar
+          ForEach(groupedListed, id: \.name) { group in
+            let shown = group.routines.filter { statusFilter == nil || health($0) == statusFilter }
+            if !shown.isEmpty {
+              groupHeader(group.name, routines: group.routines, shown: shown.count)
+              if isGroupOpen(group.name, routines: group.routines) {
+                ForEach(shown) { routine in
+                  if isAdvanced(routine) {
+                    flowCard(routine, snapshot: snapshot)
+                  } else {
+                    card(routine)
+                  }
+                }
+              }
             }
           }
         }
@@ -190,6 +202,175 @@ struct AutomationsView: View {
       .frame(maxWidth: .infinity)
     }
     .scrollIndicators(.never)
+  }
+
+  // MARK: Working score and groups
+
+  enum AutomationHealth: CaseIterable {
+    case working, running, failed, neverRan, paused
+
+    var word: String {
+      switch self {
+      case .working: "Working"
+      case .running: "Running now"
+      case .failed: "Failed last run"
+      case .neverRan: "Never ran"
+      case .paused: "Paused"
+      }
+    }
+
+    var color: Color {
+      switch self {
+      case .working: .green
+      case .running: .blue
+      case .failed: .red
+      case .neverRan: .yellow
+      case .paused: .gray
+      }
+    }
+  }
+
+  func health(_ routine: Routine) -> AutomationHealth {
+    if !routine.enabled { return .paused }
+    guard let last = routines.recentRuns(routineID: routine.id, limit: 1).first else {
+      return .neverRan
+    }
+    if routine.lastError != nil || last.outcome == .failed { return .failed }
+    if last.outcome == .running { return .running }
+    return .working
+  }
+
+  static let purposeOrder = [
+    "Daily briefings", "Content and marketing", "Health and routine",
+    "Money and business", "Planning and reviews", "Email and inbox", "Other",
+  ]
+
+  private static let purposeRules: [(group: String, words: Set<String>)] = [
+    ("Email and inbox", ["inbox", "email", "mail", "reply"]),
+    (
+      "Content and marketing",
+      [
+        "seo", "keyword", "competitor", "marketing", "content", "social", "newsletter", "blog",
+        "post", "instagram", "linkedin", "youtube",
+      ]
+    ),
+    ("Health and routine", ["workout", "meal", "water", "stretch", "fitness", "diet", "habit"]),
+    (
+      "Money and business",
+      ["expense", "spending", "revenue", "invoice", "budget", "payment", "sale"]
+    ),
+    (
+      "Planning and reviews",
+      ["meeting", "goal", "progress", "review", "plan", "calendar", "agenda", "retro"]
+    ),
+    ("Daily briefings", ["news", "weather", "todo", "summary", "digest", "brief", "headline"]),
+  ]
+
+  /// Sorts an automation into a group by the whole words in its name, then in its task.
+  /// A word matches with or without a trailing "s", so "emails" counts as "email".
+  static func purpose(name: String, instruction: String) -> String {
+    for text in [name, instruction] {
+      let words = text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+      let singular = words.filter { $0.count > 3 && $0.hasSuffix("s") }.map {
+        String($0.dropLast())
+      }
+      let forms = Set(words + singular)
+      for rule in purposeRules where !rule.words.isDisjoint(with: forms) {
+        return rule.group
+      }
+    }
+    return "Other"
+  }
+
+  func purpose(_ routine: Routine) -> String {
+    Self.purpose(name: routine.name, instruction: routine.instruction)
+  }
+
+  /// Automations grouped by what they do, in a fixed order.
+  var groupedListed: [(name: String, routines: [Routine])] {
+    var buckets: [String: [Routine]] = [:]
+    for routine in listed { buckets[purpose(routine), default: []].append(routine) }
+    return Self.purposeOrder.compactMap { name in
+      guard let items = buckets[name], !items.isEmpty else { return nil }
+      return (name: name, routines: items)
+    }
+  }
+
+  func isGroupOpen(_ name: String, routines: [Routine]) -> Bool {
+    if statusFilter != nil || openGroups.contains(name) { return true }
+    return routines.contains { health($0) == .failed }
+  }
+
+  private var filterBar: some View {
+    let all = listed.map(health)
+    func count(_ h: AutomationHealth) -> Int { all.filter { $0 == h }.count }
+    let items: [(String, AutomationHealth?, Int)] = [
+      ("All", nil, all.count), ("Failed", .failed, count(.failed)),
+      ("Paused", .paused, count(.paused)), ("Never ran", .neverRan, count(.neverRan)),
+      ("Running", .running, count(.running)), ("Working", .working, count(.working)),
+    ]
+    return HStack(spacing: 8) {
+      ForEach(items, id: \.0) { item in
+        let on = statusFilter == item.1
+        Button {
+          statusFilter = item.1
+        } label: {
+          Text("\(item.0) \(item.2)")
+            .font(.ottoDisplay(12).weight(on ? .semibold : .regular))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .foregroundStyle(on ? palette.onSignal : palette.paper)
+            .background(on ? palette.signal : palette.paper.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+      Spacer()
+    }
+  }
+
+  private func groupHeader(_ name: String, routines: [Routine], shown: Int) -> some View {
+    let open = isGroupOpen(name, routines: routines)
+    return Button {
+      if openGroups.contains(name) { openGroups.remove(name) } else { openGroups.insert(name) }
+    } label: {
+      HStack(spacing: 10) {
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.muted)
+        Text(name).font(.ottoDisplay(14).weight(.semibold))
+        Text("\(shown) automation\(shown == 1 ? "" : "s")")
+          .font(.ottoDisplay(12)).foregroundStyle(palette.muted)
+        Spacer()
+        HStack(spacing: 4) {
+          ForEach(routines.map(health).indices, id: \.self) { i in
+            Circle().fill(routines.map(health)[i].color).frame(width: 8, height: 8)
+          }
+        }
+      }
+      .padding(.horizontal, 14).padding(.vertical, 10)
+      .background(
+        RoundedRectangle(cornerRadius: 10).stroke(palette.paper.opacity(0.10), lineWidth: 1)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.top, 6)
+  }
+
+  private var workingScore: some View {
+    let active = listed.filter(\.enabled)
+    let states = active.map(health)
+    let good = states.filter { $0 == .working || $0 == .running }.count
+    let failed = states.filter { $0 == .failed }.count
+    let color: Color =
+      active.isEmpty ? .gray : (failed > 0 ? .red : (good == active.count ? .green : .yellow))
+    return HStack(alignment: .firstTextBaseline) {
+      Text("Working score").font(.ottoDisplay(13).weight(.semibold))
+      Spacer()
+      Text("\(good) of \(active.count) working")
+        .font(.ottoDisplay(18).weight(.semibold)).foregroundStyle(color)
+    }
+    .padding(.horizontal, 14).padding(.vertical, 12)
+    .background(
+      RoundedRectangle(cornerRadius: 10).stroke(palette.paper.opacity(0.10), lineWidth: 1))
   }
 
   // MARK: Header and empty state
@@ -400,6 +581,11 @@ struct AutomationsView: View {
               .padding(.horizontal, 6).padding(.vertical, 2)
               .background(palette.paper.opacity(0.08), in: Capsule())
           }
+          let state = health(routine)
+          Text(state.word).font(.ottoMono(9, weight: .medium)).tracking(1)
+            .foregroundStyle(state.color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(state.color.opacity(0.14), in: Capsule())
         }
         Text(Self.firstLine(of: routine.instruction))
           .font(.ottoDisplay(12.5)).foregroundStyle(palette.muted)
