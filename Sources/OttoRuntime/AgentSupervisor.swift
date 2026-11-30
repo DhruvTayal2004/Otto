@@ -889,7 +889,7 @@ public actor AgentSupervisor {
     let liveEntries = agent.snapshot.transcript
     agent.snapshot.transcript.removeAll(keepingCapacity: true)
     for turn in turns {
-      appendTranscript(turn.role, text: turn.text, to: &agent)
+      appendTranscript(turn.role, kind: turn.kind, text: turn.text, detail: turn.detail, to: &agent)
     }
     for entry in liveEntries {
       appendTranscript(

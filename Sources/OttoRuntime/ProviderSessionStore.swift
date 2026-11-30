@@ -9,10 +9,19 @@ public enum ProviderSessionStore {
   public struct Turn: Equatable, Sendable {
     public var role: AgentTranscriptRole
     public var text: String
+    /// `.toolCall` for a restored step, `.notice` for a failed-step marker, else `.text`.
+    public var kind: AgentTranscriptKind
+    /// For a step: the tool's name.
+    public var detail: String?
 
-    public init(role: AgentTranscriptRole, text: String) {
+    public init(
+      role: AgentTranscriptRole, text: String, kind: AgentTranscriptKind = .text,
+      detail: String? = nil
+    ) {
       self.role = role
       self.text = text
+      self.kind = kind
+      self.detail = detail
     }
   }
 
@@ -92,7 +101,8 @@ public enum ProviderSessionStore {
         workingDirectory: workingDirectory, home: home, providerHome: providerHome
       )
       .appending(path: "\(sessionID).jsonl")
-      return parseClaudeSession(file, since: .distantPast)
+      // Steps are restored too, so a finished run still shows what it did after a restart.
+      return parseClaudeSession(file, since: .distantPast, includeSteps: true)
     case .codex:
       let root = (providerHome ?? home.appending(path: ".codex")).appending(path: "sessions")
       guard let file = sessionFile(in: root, containing: sessionID) else { return Harvest() }
@@ -120,7 +130,9 @@ public enum ProviderSessionStore {
     return (providerHome ?? home.appending(path: ".claude")).appending(path: "projects/\(slug)")
   }
 
-  private static func parseClaudeSession(_ file: URL, since: Date) -> Harvest {
+  private static func parseClaudeSession(
+    _ file: URL, since: Date, includeSteps: Bool = false
+  ) -> Harvest {
     var turns: [Turn] = []
     for object in jsonLines(of: file) {
       guard let type = object["type"] as? String, type == "user" || type == "assistant",
@@ -128,6 +140,25 @@ public enum ProviderSessionStore {
         timestamp(object["timestamp"]) ?? .distantPast >= since,
         let message = object["message"] as? [String: Any]
       else { continue }
+      if includeSteps, object["isSidechain"] as? Bool != true,
+        let blocks = message["content"] as? [[String: Any]]
+      {
+        if type == "assistant" {
+          for block in blocks where block["type"] as? String == "tool_use" {
+            guard let name = block["name"] as? String, name != "ToolSearch" else { continue }
+            let detail = ClaudeOutputParser.toolDetail(
+              name: name, input: block["input"] as? [String: Any] ?? [:])
+            turns.append(
+              Turn(
+                role: .activity, text: detail.isEmpty ? name : detail, kind: .toolCall,
+                detail: name))
+          }
+        } else {
+          for marker in ClaudeOutputParser.failedSteps(in: object) {
+            turns.append(Turn(role: .activity, text: marker, kind: .notice))
+          }
+        }
+      }
       let text = messageText(message["content"])
       guard !text.isEmpty, !text.hasPrefix("<") else { continue }
       turns.append(Turn(role: type == "user" ? .user : .assistant, text: text))

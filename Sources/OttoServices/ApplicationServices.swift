@@ -3831,10 +3831,11 @@ public final class ApplicationServices: ObservableObject {
     // Never replace a genuinely live snapshot with the dormant restored projection.
     if (try? await supervisor.snapshot(agentID: node.id)) != nil { return }
     let transcript = history.turns.map {
-      AgentTranscriptEntry(role: $0.role, text: $0.text, createdAt: node.createdAt)
+      AgentTranscriptEntry(
+        role: $0.role, kind: $0.kind, text: $0.text, detail: $0.detail, createdAt: node.createdAt)
     }
     let lastPrompt = history.turns.last(where: { $0.role == .user })?.text
-    let result = history.turns.last(where: { $0.role == .assistant })?.text
+    let result = history.turns.last(where: { $0.role == .assistant && $0.kind == .text })?.text
     let state: AgentLifecycleState
     switch node.status {
     case .done: state = .done

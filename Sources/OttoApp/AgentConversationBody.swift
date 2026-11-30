@@ -1005,6 +1005,14 @@ struct AgentConversationBody: View {
     }
   }
 
+  /// Finished runs start closed; the ones the user opened. Separate from the live run's state.
+  @State private var expandedFinishedGroups: Set<UUID> = []
+
+  /// True for the short marker Otto records when a tool's answer came back as an error.
+  static func isStepFailure(_ entry: AgentTranscriptEntry) -> Bool {
+    entry.role == .activity && entry.kind == .notice && entry.text.hasPrefix("Step failed: ")
+  }
+
   /// The provider chip marks the start of each assistant turn rather than repeating on every
   /// message, so multi-step runs read as one continuous reply.
   private var transcriptRows: [TranscriptRowModel] {
@@ -1033,7 +1041,11 @@ struct AgentConversationBody: View {
         var cursor = index
         while cursor < transcript.endIndex {
           let candidate = transcript[cursor]
-          guard candidate.kind == .reasoning || candidate.kind == .toolCall else { break }
+          // A failed-step marker belongs to the step before it, so it stays in the same group.
+          guard
+            candidate.kind == .reasoning || candidate.kind == .toolCall
+              || Self.isStepFailure(candidate)
+          else { break }
           thinkingEntries.append(candidate)
           cursor += 1
         }
@@ -1381,14 +1393,21 @@ struct AgentConversationBody: View {
   /// Fluid Functionalism's ThinkingSteps, adapted to the native transcript: reasoning and tool
   /// activity from one stretch of work become a single disclosure instead of unrelated rows.
   private func completedThinkingSteps(_ entries: [AgentTranscriptEntry], id: UUID) -> some View {
-    let isOpen = !collapsedThinkingGroups.contains(id)
+    // Pictures of the work: a short run shows as a row of ticked steps. The full list is one
+    // click away. Long runs keep the list they always had.
+    let tools = entries.filter { $0.kind == .toolCall }
+    let hasFlow = (1...6).contains(tools.count)
+    // Every finished run starts closed; the header shows its step count and any failures.
+    let isOpen = expandedFinishedGroups.contains(id)
+    let failedCount = tools.filter { toolStepStatus($0).word != nil }.count
+    let stepCount = entries.filter { !Self.isStepFailure($0) }.count
     return VStack(alignment: .leading, spacing: 0) {
       Button {
         withAnimation(motion.enter(.moderate)) {
           if isOpen {
-            collapsedThinkingGroups.insert(id)
+            expandedFinishedGroups.remove(id)
           } else {
-            collapsedThinkingGroups.remove(id)
+            expandedFinishedGroups.insert(id)
           }
         }
       } label: {
@@ -1397,8 +1416,11 @@ struct AgentConversationBody: View {
             .font(.system(size: max(6, 7 * scale), weight: .semibold))
             .rotationEffect(.degrees(isOpen ? 90 : 0))
             .animation(motion.enter(.fast), value: isOpen)
-          Text("Thought through \(entries.count) step\(entries.count == 1 ? "" : "s")")
-            .font(.ottoDisplay(max(8.5, 10.5 * scale)).weight(.medium))
+          Text(
+            thinkingHeader(
+              steps: hasFlow ? tools.count : stepCount, flow: hasFlow, failed: failedCount)
+          )
+          .font(.ottoDisplay(max(8.5, 10.5 * scale)).weight(.medium))
           Spacer(minLength: 0)
         }
         .foregroundStyle(palette.muted)
@@ -1409,15 +1431,25 @@ struct AgentConversationBody: View {
       .buttonStyle(.plain)
       .accessibilityLabel(isOpen ? "Collapse thinking steps" : "Expand thinking steps")
 
+      if hasFlow {
+        stepFlow(tools)
+          .padding(.leading, 8 * scale)
+          .padding(.bottom, 6 * scale)
+      }
+
       if isOpen {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-            thinkingStepRow(
-              entry,
-              isActive: false,
-              showsConnector: index < entries.count - 1
-            )
-            .transition(staggeredStepTransition(index))
+            if Self.isStepFailure(entry) {
+              stepFailureLine(entry)
+            } else {
+              thinkingStepRow(
+                entry,
+                isActive: false,
+                showsConnector: index < entries.count - 1
+              )
+              .transition(staggeredStepTransition(index))
+            }
           }
         }
         .padding(.leading, 8 * scale)
@@ -1427,6 +1459,113 @@ struct AgentConversationBody: View {
     }
     .frame(maxWidth: min(760, 700 * scale), alignment: .leading)
     .accessibilityElement(children: .contain)
+  }
+
+  /// "3 steps · all done", or "Thought through 9 steps · 1 needs a look" for a long run.
+  private func thinkingHeader(steps: Int, flow: Bool, failed: Int) -> String {
+    let plural = steps == 1 ? "" : "s"
+    let problems = failed == 1 ? "1 needs a look" : "\(failed) need a look"
+    if flow { return "\(steps) step\(plural) · " + (failed == 0 ? "all done" : problems) }
+    return "Thought through \(steps) step\(plural)" + (failed == 0 ? "" : " · " + problems)
+  }
+
+  /// Why a step failed, in one small red line under it.
+  private func stepFailureLine(_ entry: AgentTranscriptEntry) -> some View {
+    HStack(alignment: .top, spacing: 6 * scale) {
+      Image(systemName: "xmark.circle.fill")
+        .font(.system(size: max(8, 9 * scale)))
+        .foregroundStyle(Color.red.opacity(0.9))
+      Text("This step failed: " + entry.text.dropFirst("Step failed: ".count))
+        .font(.ottoDisplay(max(7.5, 9 * scale)))
+        .foregroundStyle(Color.red.opacity(0.9))
+        .lineLimit(2)
+    }
+    .padding(.leading, 25 * scale)
+    .padding(.bottom, 4 * scale)
+  }
+
+  /// The steps of one stretch of work, drawn left to right with a tick on each finished one
+  /// and a cross on one that failed, joined by a line.
+  private func stepFlow(_ tools: [AgentTranscriptEntry]) -> some View {
+    HStack(alignment: .top, spacing: 0) {
+      ForEach(Array(tools.enumerated()), id: \.element.id) { index, entry in
+        let status = toolStepStatus(entry)
+        let failed = status.word != nil
+        VStack(spacing: 4 * scale) {
+          HStack(spacing: 0) {
+            Rectangle()
+              .fill(index == 0 ? Color.clear : palette.paper.opacity(0.18))
+              .frame(height: 1.5)
+            Image(systemName: failed ? "xmark.circle.fill" : "checkmark.circle.fill")
+              .font(.system(size: max(12, 15 * scale)))
+              .foregroundStyle(failed ? Color.red.opacity(0.9) : Color.green.opacity(0.85))
+            Rectangle()
+              .fill(index == tools.count - 1 ? Color.clear : palette.paper.opacity(0.18))
+              .frame(height: 1.5)
+          }
+          Text(stepPlainName(entry.detail ?? "Tool"))
+            .font(.ottoDisplay(max(8, 9.5 * scale)).weight(.medium))
+            .foregroundStyle(palette.paper.opacity(0.9))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+          if let detail = stepShortDetail(entry) {
+            Text(detail)
+              .font(.ottoDisplay(max(7, 8 * scale)))
+              .foregroundStyle(palette.muted)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+          if failed {
+            Text("Needs a look")
+              .font(.ottoDisplay(max(7, 8 * scale)))
+              .foregroundStyle(Color.red.opacity(0.9))
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+          "Step \(index + 1): \(stepPlainName(entry.detail ?? "Tool")), "
+            + (failed ? "failed" : "done"))
+      }
+    }
+    .frame(maxWidth: min(560, 520 * scale), alignment: .leading)
+  }
+
+  /// The one thing a step worked on, kept short: a file's name, or the first words of a search.
+  private func stepShortDetail(_ entry: AgentTranscriptEntry) -> String? {
+    // A raw command line means nothing to most people, so those steps show no detail.
+    if ["Bash", "Shell"].contains(entry.detail ?? "") { return nil }
+    let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, text != (entry.detail ?? "") else { return nil }
+    let firstLine = text.components(separatedBy: .newlines).first ?? text
+    if firstLine.hasPrefix("/") || firstLine.hasPrefix("~") {
+      return (firstLine as NSString).lastPathComponent
+    }
+    return firstLine.count > 28 ? String(firstLine.prefix(27)) + "…" : firstLine
+  }
+
+  /// A step's name in everyday words.
+  private func stepPlainName(_ raw: String) -> String {
+    switch raw {
+    case "Bash", "Shell": return "Ran a command"
+    case "Read": return "Read a file"
+    case "Write": return "Wrote a file"
+    case "Edit", "NotebookEdit": return "Changed a file"
+    case "Glob", "Grep": return "Searched files"
+    case "WebSearch": return "Searched the web"
+    case "WebFetch": return "Read a web page"
+    case "Task", "Agent": return "Asked a helper"
+    case "TodoWrite": return "Updated its to-do list"
+    default: break
+    }
+    if raw.hasPrefix("mcp__") {
+      let last = raw.components(separatedBy: "__").last ?? raw
+      if last.contains("browser") { return "Used the browser" }
+      let words = last.replacingOccurrences(of: "_", with: " ")
+        .replacingOccurrences(of: ".", with: " ")
+      return words.prefix(1).uppercased() + words.dropFirst()
+    }
+    return raw
   }
 
   /// Steps land one after another: the block makes room on the moderate spring while each row
@@ -1445,16 +1584,24 @@ struct AgentConversationBody: View {
   /// as a stack of chips.
   private func toolCallRow(_ entry: AgentTranscriptEntry) -> some View {
     let name = toolDisplayName(entry.detail ?? "Tool")
+    let status = toolStepStatus(entry)
     return HStack(alignment: .top, spacing: 9 * scale) {
-      Image(systemName: "checkmark.circle.fill")
+      Image(systemName: status.symbol)
         .font(.system(size: max(9, 11 * scale)))
-        .foregroundStyle(palette.signal.opacity(0.85))
+        .foregroundStyle(status.color)
         .frame(width: 14 * scale, height: 15 * scale)
       VStack(alignment: .leading, spacing: 2 * scale) {
-        Text(name)
-          .font(.ottoDisplay(max(8.5, 11 * scale)).weight(.medium))
-          .foregroundStyle(palette.paper.opacity(0.92))
-          .lineLimit(1)
+        HStack(spacing: 6 * scale) {
+          Text(name)
+            .font(.ottoDisplay(max(8.5, 11 * scale)).weight(.medium))
+            .foregroundStyle(palette.paper.opacity(0.92))
+            .lineLimit(1)
+          if let word = status.word {
+            Text(word)
+              .font(.ottoMono(max(6, 7 * scale)))
+              .foregroundStyle(status.color)
+          }
+        }
         if entry.text != (entry.detail ?? ""), !entry.text.isEmpty {
           Text(entry.text)
             .font(.ottoMono(max(6, 7 * scale)))
@@ -1466,7 +1613,30 @@ struct AgentConversationBody: View {
       Spacer(minLength: 0)
     }
     .padding(.horizontal, 2 * scale)
-    .accessibilityLabel("Step: \(name), \(entry.text)")
+    .accessibilityLabel("Step: \(name), \(status.word ?? "done"), \(entry.text)")
+  }
+
+  /// What really happened to a step. A step followed by a failure before the agent spoke again
+  /// is shown as failed.
+  private func toolStepStatus(_ entry: AgentTranscriptEntry) -> (
+    symbol: String, color: Color, word: String?
+  ) {
+    let done = ("checkmark.circle.fill", palette.signal.opacity(0.85), String?.none)
+    let list = transcript
+    guard let index = list.firstIndex(where: { $0.id == entry.id }) else { return done }
+    var cursor = index + 1
+    while cursor < list.count, cursor <= index + 8 {
+      let next = list[cursor]
+      if next.kind == .toolCall { break }
+      if next.role == .user { break }
+      let failed =
+        Self.isStepFailure(next)
+        || (next.role == .assistant && next.text.hasPrefix("API Error"))
+      if failed { return ("xmark.circle.fill", Color.red.opacity(0.9), "Failed") }
+      if next.role == .assistant, next.kind == .text, !next.text.isEmpty { break }
+      cursor += 1
+    }
+    return done
   }
 
   private func toolDisplayName(_ raw: String) -> String {

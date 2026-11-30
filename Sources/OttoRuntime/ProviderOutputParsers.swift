@@ -668,7 +668,10 @@ public struct ClaudeOutputParser: Sendable {
       }
       return events
     case "user":
-      return []
+      // A tool's answer comes back as a user record. One marked as an error means that step
+      // failed, which the conversation shows on the step itself.
+      if let parent = object["parent_tool_use_id"] as? String, !parent.isEmpty { return [] }
+      return Self.failedSteps(in: object).map { .diagnostic($0) }
     case "result":
       if object["is_error"] as? Bool == true || object["subtype"] as? String == "error" {
         let message = object["result"] as? String ?? "Claude Code run failed"
@@ -708,6 +711,30 @@ public struct ClaudeOutputParser: Sendable {
       return events
     default:
       return []
+    }
+  }
+
+  /// The marker a failed step leaves in the transcript, one per failed tool answer.
+  public static let failedStepPrefix = "Step failed: "
+
+  /// The failed tool answers inside one Claude `user` record, each as a short marker line.
+  public static func failedSteps(in object: [String: Any]) -> [String] {
+    guard let message = object["message"] as? [String: Any],
+      let content = message["content"] as? [[String: Any]]
+    else { return [] }
+    return content.compactMap { item -> String? in
+      guard item["type"] as? String == "tool_result", item["is_error"] as? Bool == true
+      else { return nil }
+      var reason = ""
+      if let text = item["content"] as? String {
+        reason = text
+      } else if let blocks = item["content"] as? [[String: Any]] {
+        reason = blocks.compactMap { $0["text"] as? String }.joined(separator: " ")
+      }
+      let line =
+        reason.split(whereSeparator: \.isNewline).first.map(String.init)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return failedStepPrefix + (line.isEmpty ? "no reason given" : String(line.prefix(160)))
     }
   }
 
