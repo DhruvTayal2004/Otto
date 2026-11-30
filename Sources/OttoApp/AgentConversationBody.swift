@@ -88,6 +88,9 @@ struct AgentConversationBody: View {
   @State private var selectedRunID: UUID?
   @State private var expandedReasoning: Set<UUID> = []
   @State private var collapsedThinkingGroups: Set<UUID> = []
+  @StateObject private var onlineWatcher = OnlineWatcher()
+  @State private var retryWhenOnline = false
+  @State private var lastAutoRetryKey = ""
   @State private var hoveredMessageID: UUID?
   @State private var workingStepsExpanded = true
   @State private var selectedFile: String?
@@ -252,6 +255,14 @@ struct AgentConversationBody: View {
       }
       .onChange(of: presentation) { _, _ in focusComposerIfPrimary() }
       .onChange(of: acceptsComposerInput) { _, _ in focusComposerIfPrimary() }
+      .onChange(of: onlineWatcher.isOnline) { _, online in
+        if !online {
+          if isWorking || lastEntryIsConnectionFailure { retryWhenOnline = true }
+        } else {
+          retryAfterReconnect()
+        }
+      }
+      .onChange(of: transcript.last?.id) { _, _ in retryAfterReconnect() }
       // The TERMINAL surface hosts the provider's real TUI without a click: launch on tab entry,
       // or as soon as an in-flight run completes while the tab is showing.
       .onAppear { autoLaunchLiveSession() }
@@ -615,6 +626,15 @@ struct AgentConversationBody: View {
               TerminalWaitingCard(notice: notice) { openTerminal(notice.id) }
                 .id("terminal-waiting-\(notice.id.uuidString)")
             }
+          }
+          if !onlineWatcher.isOnline,
+            let offline = EasyError.explain("Could not connect: the network is offline")
+          {
+            EasyErrorCard(
+              error: offline, raw: "Your Mac has no internet connection right now.",
+              scale: scale, palette: palette, canAct: false
+            ) {}
+            .id("offline-card")
           }
           if showsWorkingRow {
             workingRow.id("agent-working")
@@ -1176,6 +1196,14 @@ struct AgentConversationBody: View {
       case (.assistant, .reasoning):
         reasoningRow(entry)
 
+      case (.assistant, _) where entry.text.hasPrefix("API Error"):
+        if let easy = EasyError.explain(entry.text) {
+          EasyErrorCard(
+            error: easy, raw: entry.text, scale: scale, palette: palette,
+            canAct: acceptsPrompt
+          ) { runEasyErrorAction(easy, raw: entry.text) }
+        }
+
       case (.assistant, _):
         VStack(alignment: .leading, spacing: 8 * scale) {
           if row.showsProviderHeader {
@@ -1228,16 +1256,60 @@ struct AgentConversationBody: View {
         toolCallRow(entry)
 
       case (.activity, _):
-        HStack(alignment: .top, spacing: 8 * scale) {
-          Image(systemName: entry.kind == .notice ? "info.circle" : "bolt.horizontal.circle")
-            .foregroundStyle(palette.cyan)
-          Text(entry.text)
-            .font(.ottoMono(max(6.5, 8 * scale), weight: .medium))
-            .foregroundStyle(palette.muted)
+        if let easy = EasyError.explain(entry.text) {
+          EasyErrorCard(
+            error: easy, raw: entry.text, scale: scale, palette: palette,
+            canAct: acceptsPrompt && !isWorking
+          ) {
+            runEasyErrorAction(easy, raw: entry.text)
+          }
+        } else {
+          HStack(alignment: .top, spacing: 8 * scale) {
+            Image(systemName: entry.kind == .notice ? "info.circle" : "bolt.horizontal.circle")
+              .foregroundStyle(palette.cyan)
+            Text(entry.text)
+              .font(.ottoMono(max(6.5, 8 * scale), weight: .medium))
+              .foregroundStyle(palette.muted)
+          }
+          .padding(.vertical, 2 * scale)
+          .accessibilityLabel("Agent activity: \(entry.text)")
         }
-        .padding(.vertical, 2 * scale)
-        .accessibilityLabel("Agent activity: \(entry.text)")
       }
+    }
+  }
+
+  /// True when the newest thing in the chat is a lost-connection error.
+  private var lastEntryIsConnectionFailure: Bool {
+    guard let last = transcript.last, last.role != .user else { return false }
+    return last.text.hasPrefix("API Error")
+      && EasyError.explain(last.text)?.title == "No connection"
+  }
+
+  /// When the internet comes back after a lost connection, resend the last message once.
+  private func retryAfterReconnect() {
+    guard retryWhenOnline, onlineWatcher.isOnline, acceptsPrompt, lastEntryIsConnectionFailure,
+      let last = transcript.last,
+      let message = transcript.last(where: { $0.role == .user && $0.kind == .text })
+    else { return }
+    let key = String(describing: last.id)
+    guard key != lastAutoRetryKey else { return }
+    lastAutoRetryKey = key
+    retryWhenOnline = false
+    send(message.text, false)
+  }
+
+  /// The one button on an easy-words error: Retry sends your last message again, Fix it asks
+  /// for the problem to be explained simply and fixed.
+  private func runEasyErrorAction(_ error: EasyError, raw: String) {
+    switch error.action {
+    case .retry:
+      if let last = transcript.last(where: { $0.role == .user && $0.kind == .text }) {
+        send(last.text, false)
+      }
+    case .fixIt:
+      send(
+        "Something went wrong: \(raw)\nPlease explain it in simple words and fix it if you can.",
+        false)
     }
   }
 
@@ -1531,7 +1603,8 @@ struct AgentConversationBody: View {
             .rotationEffect(.degrees(workingStepsExpanded ? 90 : 0))
             .animation(motion.enter(.fast), value: workingStepsExpanded)
           ShimmerWord(
-            text: liveText == nil ? "Thinking" : "Responding",
+            text: !onlineWatcher.isOnline
+              ? "Waiting for internet" : (liveText == nil ? "Thinking" : "Responding"),
             size: max(8.5, 10.5 * scale)
           )
           WorkingElapsedLabel(
