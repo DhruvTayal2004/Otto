@@ -170,6 +170,16 @@ signing_identity() {
   print -r -- "$identity"
 }
 
+tidy_before_build() {
+  # A half-signed leftover makes macOS signing fail. Move it aside (nothing is deleted)
+  # and clear its extra file tags so the build makes a fresh one.
+  local out="$scratch_path/out/Products/Debug"
+  if [[ -f $out/Otto ]]; then
+    /bin/mv "$out/Otto" "$out/Otto.old-$(/bin/date +%H%M%S)" 2>/dev/null || true
+  fi
+  /usr/bin/xattr -cr "$out" 2>/dev/null || true
+}
+
 build_app() {
   if ! /bin/mkdir "$lock_directory" 2>/dev/null; then
     print -u2 "An Otto Dev build is already running."
@@ -185,6 +195,7 @@ build_app() {
     EXIT INT TERM
 
   print "Building Otto Dev…"
+  tidy_before_build
   local build_attempt=1
   while ! /usr/bin/swift build \
     --package-path "$repository_root" \
@@ -200,6 +211,7 @@ build_app() {
     fi
     build_attempt=$((build_attempt + 1))
     print -u2 "Sources changed or the build was interrupted; retrying ($build_attempt/3)…"
+    tidy_before_build
     /bin/sleep 1
   done
   binary_dir=$(
