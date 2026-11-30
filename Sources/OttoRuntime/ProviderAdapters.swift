@@ -300,6 +300,15 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     the reply. Raw HTML in chat is not executable UI. Only create such UI when interaction materially \
     helps the task; ordinary diagrams and comparisons need no separate app or tool call.
 
+    When your reply reports real numbers about how something is doing (a profile, page, \
+    campaign, sales, tracker, task, scores or lookups), start it with one answer card, then add \
+    a short explanation or table below it. The card is a fenced code block whose language is \
+    otto-card, containing JSON with a title and 1 to 3 metrics, each with a label, a value and a \
+    status of good (green), watch (yellow) or bad (red), judged honestly. Example: \
+    {"title":"Your Instagram","metrics":[{"label":"Followers","value":"34.1K","status":"good"},\
+    {"label":"Engagement","value":"1.4%","status":"bad"}]}. Use only the most important real \
+    numbers and never invent figures; skip the card when you have no real numbers.
+
     A message relayed from a phone chat arrives with an Otto channel header such as \
     [Otto · via Telegram from …]. That chat shows plain text only, so for that reply follow the \
     header's rules instead of the visual guidance above.

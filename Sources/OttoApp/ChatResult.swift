@@ -101,6 +101,12 @@ enum ChatResult {
         inbox.messages.allSatisfy({ !$0.sender.isEmpty && !$0.subject.isEmpty })
       else { return nil }
       return .inbox(inbox)
+    case "otto-card":
+      guard let card = decode(ChatAnswerCard.self, from: source), !card.title.isEmpty,
+        !card.metrics.isEmpty, card.metrics.count <= 3,
+        card.metrics.allSatisfy({ !$0.label.isEmpty && !$0.value.isEmpty })
+      else { return nil }
+      return .answerCard(card)
     default: return nil
     }
   }
