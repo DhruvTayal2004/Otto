@@ -1829,6 +1829,7 @@ struct ChatWorkspaceView: View {
         Text(running).font(.ottoDisplay(11)).foregroundStyle(palette.muted)
       }
       Spacer()
+      ReplyStyleControl(palette: palette, agentID: node.id)
       Text(node.agentDefinition?.workingDirectory ?? services.documents.rootPath)
         .font(.ottoDisplay(11)).foregroundStyle(palette.muted).lineLimit(1).truncationMode(.middle)
         .help("Working directory; independent of project context")

@@ -17,6 +17,7 @@ struct AgentHandoffTarget: Identifiable {
 /// calm chat layout and keeps the raw terminal one click away.
 // CHAT_LAYOUT_BOUNDARY_BEGIN
 struct AgentConversationBody: View {
+  @AppStorage(ReplyStyleSettings.textScaleKey) private var replyTextBoost = 1.0
   @EnvironmentObject private var messageQueue: AgentMessageQueue
   @Environment(\.ottoPalette) private var palette
   @Environment(\.providerAccounts) private var providerAccountContext
@@ -214,6 +215,14 @@ struct AgentConversationBody: View {
 
   var body: some View {
     conversationWithDrafts
+      .onReceive(NotificationCenter.default.publisher(for: .ottoRestyleLastAnswer)) { note in
+        guard (note.userInfo?["agentID"] as? UUID) == node.id, acceptsPrompt, !isWorking,
+          transcript.contains(where: { $0.role == .assistant })
+        else { return }
+        send(
+          "Please give your last answer again in my current reply style. Keep the same facts; change only how it looks.",
+          false)
+      }
       // Wake up when the bridge expires; reply arrival itself re-renders via the transcript.
       .task(id: replyBridgeDeadline) {
         guard let deadline = replyBridgeDeadline else { return }
@@ -340,7 +349,7 @@ struct AgentConversationBody: View {
         artifactHeader(title: "Full explanation")
         ScrollView {
           MarkdownMessageView(
-            text: response.fullText, scale: max(1.15, scale), palette: palette,
+            text: response.fullText, scale: max(1.15, scale) * replyTextBoost, palette: palette,
             assetDirectory: URL(fileURLWithPath: resolvedFilePath(".")),
             presentedBlocks: response.supportingBlocks,
             resultScope: entry.id.uuidString
@@ -1248,7 +1257,7 @@ struct AgentConversationBody: View {
     let streaming = isWorking && entry.id == transcript.last?.id
     VStack(alignment: .leading, spacing: 10 * scale) {
       MarkdownMessageView(
-        text: response.fullText, scale: scale, palette: palette,
+        text: response.fullText, scale: scale * replyTextBoost, palette: palette,
         assetDirectory: URL(fileURLWithPath: resolvedFilePath(".")),
         presentedBlocks: streaming ? nil : response.preview,
         resultScope: entry.id.uuidString

@@ -210,7 +210,12 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     "ticket.block",
   ]
 
-  static let ottoWorkspaceGuidance = """
+  /// Otto's workspace guidance plus whatever reply style the user chose.
+  static var ottoWorkspaceGuidance: String {
+    ottoWorkspaceBaseGuidance + ReplyStyleSettings.guidanceSuffix()
+  }
+
+  static let ottoWorkspaceBaseGuidance = """
     You are working in Otto. Users access conversations in Chat and files in Documents. Otto tools are available through \
     the "otto" MCP server. When the user asks to open, show, browse, or research a website, open \
     it inside Otto with the otto browser.open tool; it creates the first browser node and opens \
