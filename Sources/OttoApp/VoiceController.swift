@@ -1781,10 +1781,17 @@ final class VoiceController: ObservableObject {
     await reconcileWakeWord()
   }
 
+  private var microphoneRestartInProgress = false
+
   /// A new microphone only takes effect when listening starts again, so restart it now.
   private func restartVoiceForMicrophoneChange() async {
     microphoneTest = .idle
     guard isCloudVoiceActive else { return }
+    // Two changes close together would put voice to sleep and wake it twice at the same moment,
+    // and the two wake-ups could each set up the microphone.
+    guard !microphoneRestartInProgress else { return }
+    microphoneRestartInProgress = true
+    defer { microphoneRestartInProgress = false }
     await session.sleep()
     releaseCapture(owner: "talk")
     activeMode = nil
@@ -1968,10 +1975,19 @@ final class VoiceController: ObservableObject {
 
   private func acquireCapture(owner: String) -> Bool {
     if captureOwner == owner { return true }
-    guard captureOwner == nil else { return false }
+    guard captureOwner == nil else {
+      Self.logger.notice(
+        "capture refused for \(owner, privacy: .public): held by \(self.captureOwner ?? "?", privacy: .public)"
+      )
+      return false
+    }
     let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Otto"
-    guard captureLease.acquire(owner: "\(appName) · \(owner)") else { return false }
+    guard captureLease.acquire(owner: "\(appName) · \(owner)") else {
+      Self.logger.notice("capture refused for \(owner, privacy: .public): another app has it")
+      return false
+    }
     captureOwner = owner
+    Self.logger.notice("capture acquired: \(owner, privacy: .public)")
     return true
   }
 
@@ -1979,6 +1995,7 @@ final class VoiceController: ObservableObject {
     guard captureOwner == owner else { return }
     captureLease.release()
     captureOwner = nil
+    Self.logger.notice("capture released: \(owner, privacy: .public)")
   }
 
   private func handleWakeWordDetection(_ detection: AcousticWakeWordDetection) async {
