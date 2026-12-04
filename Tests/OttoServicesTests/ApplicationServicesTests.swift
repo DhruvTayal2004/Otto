@@ -337,6 +337,7 @@ struct ApplicationServicesTests {
     let observation = model.objectWillChange.sink { snapshotPublications += 1 }
     defer { observation.cancel() }
 
+    let burstStarted = ContinuousClock.now
     for index in 0..<200 {
       try await services.supervisor.appendLocalTranscript(
         agentID: nodeID,
@@ -345,11 +346,20 @@ struct ApplicationServicesTests {
       )
     }
     try await waitUntil { services.fleet[nodeID]?.transcript.last?.text == "event-199" }
+    let burst = ContinuousClock.now - burstStarted
 
-    // The 200 awaited actor calls can span several 40 ms refresh windows when the full suite is
-    // running in parallel. Keep this assertion about the contract (heavy coalescing), rather than
-    // tying it to how quickly one machine can enqueue the burst.
-    #expect(snapshotPublications <= 20)
+    // The contract is one publication per 40 ms refresh window, however many events land in it.
+    // How many windows the 200 awaited actor calls span depends on the machine: a fixed count of
+    // 20 held on a fast Mac and failed on public CI at 22 and 24. So the budget is the windows
+    // this burst actually spanned, plus a little slack for the edges, and never anywhere near
+    // one publication per event.
+    let seconds =
+      Double(burst.components.seconds) + Double(burst.components.attoseconds) / 1e18
+    let windows = Int(seconds / 0.04) + 3
+    #expect(
+      snapshotPublications <= windows,
+      "\(snapshotPublications) publications across \(windows) refresh windows")
+    #expect(snapshotPublications <= 100)
     #expect(services.fleet[nodeID]?.transcript.count == 200)
     await services.shutdown()
   }
