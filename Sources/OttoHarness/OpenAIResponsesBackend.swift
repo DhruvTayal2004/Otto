@@ -27,29 +27,69 @@ public struct OpenAIResponsesBackend: HarnessModelBackend {
   }
 
   public func complete(_ request: HarnessBackendRequest) async throws -> HarnessBackendResponse {
-    var urlRequest = URLRequest(url: endpoint)
-    urlRequest.httpMethod = "POST"
-    urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-    urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    urlRequest.httpBody = try requestBody(for: request)
+    let urlRequest = makeURLRequest(body: try requestBody(for: request))
     let (data, response) = try await session.data(for: urlRequest)
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-      let message =
-        ((object?["error"] as? [String: Any])?["message"] as? String)
-        ?? String(decoding: data.prefix(2_000), as: UTF8.self)
-      throw HarnessError.providerRequestFailed("\(providerDisplayName) request failed: \(message)")
+      throw failure(data)
     }
     return try parseResponse(data)
   }
 
-  public func requestBody(for request: HarnessBackendRequest) throws -> Data {
+  public func complete(
+    _ request: HarnessBackendRequest, onTextDelta: @Sendable (String) -> Void
+  ) async throws -> HarnessBackendResponse {
+    let urlRequest = makeURLRequest(body: try requestBody(for: request, stream: true))
+    var accumulator = ResponsesStreamAccumulator()
+    switch try await HarnessSSE.stream(
+      urlRequest, session: session,
+      onObject: { object in
+        if let delta = try accumulator.ingest(object) { onTextDelta(delta) }
+      })
+    {
+    case .completed:
+      guard let final = accumulator.finalResponse else {
+        throw HarnessError.malformedProviderResponse(
+          "\(providerDisplayName) ended the stream without a response.")
+      }
+      return try parseResponse(JSONSerialization.data(withJSONObject: final))
+    case .unsupported:
+      return try await complete(request)
+    case .httpError(let status, let body):
+      if HarnessSSE.rejectedStreaming(status: status, body: body) {
+        return try await complete(request)
+      }
+      throw failure(body)
+    }
+  }
+
+  private func makeURLRequest(body: Data) -> URLRequest {
+    var urlRequest = URLRequest(url: endpoint)
+    urlRequest.httpMethod = "POST"
+    urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+    urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    urlRequest.httpBody = body
+    return urlRequest
+  }
+
+  private func failure(_ body: Data) -> HarnessError {
+    HarnessError.providerRequestFailed(
+      "\(providerDisplayName) request failed: \(HarnessSSE.errorMessage(body))")
+  }
+
+  public func requestBody(for request: HarnessBackendRequest, stream: Bool = false) throws -> Data
+  {
     var input: [[String: Any]] = [
       ["role": "system", "content": request.systemInstructions]
     ]
     switch request.input {
     case .conversation(let messages):
-      input += messages.map { ["role": $0.role.rawValue, "content": $0.content] }
+      let encoded = HarnessImages.messages(
+        messages,
+        textBlock: { .object(["type": .string("input_text"), "text": .string($0)]) },
+        imageBlock: {
+          .object(["type": .string("input_image"), "image_url": .string($0.dataURL)])
+        })
+      input += try encoded.compactMap { try HarnessJSON.object($0) as? [String: Any] }
     case .toolResults(let results):
       input += results.map {
         ["type": "function_call_output", "call_id": $0.callID, "output": $0.output]
@@ -63,6 +103,7 @@ public struct OpenAIResponsesBackend: HarnessModelBackend {
       // within one tool-call round and for migration from legacy response identifiers.
       "store": true,
     ]
+    if stream { body["stream"] = true }
     if case .string(let previousResponseID) = request.providerContinuation {
       body["previous_response_id"] = previousResponseID
     }
@@ -113,7 +154,20 @@ public struct OpenAIResponsesBackend: HarnessModelBackend {
       providerContinuation: .string(responseID),
       text: texts.joined(separator: "\n"),
       toolCalls: calls,
-      usage: HarnessTokenUsage.parse(object["usage"]))
+      usage: HarnessTokenUsage.parse(object["usage"]),
+      stopReason: Self.stopReason(object, hasToolCalls: !calls.isEmpty))
+  }
+
+  /// Responses report `status`; an incomplete reply names its cause in `incomplete_details`.
+  static func stopReason(_ object: [String: Any], hasToolCalls: Bool) -> HarnessStopReason? {
+    switch object["status"] as? String {
+    case "incomplete":
+      let reason = (object["incomplete_details"] as? [String: Any])?["reason"] as? String
+      return HarnessStopReason.normalize(reason) ?? .other
+    case "completed": return hasToolCalls ? .toolUse : .completed
+    case nil: return nil
+    default: return .other
+    }
   }
 
   private func jsonObject(_ value: JSONValue) throws -> Any {

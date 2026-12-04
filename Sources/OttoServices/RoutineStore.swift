@@ -51,11 +51,30 @@ public final class RoutineStore: ObservableObject {
     try validateChain(routine)
     let now = Date.now
     if let index = routines.firstIndex(where: { $0.id == routine.id }) {
-      routine.createdAt = routines[index].createdAt
+      let existing = routines[index]
+      // Health is the engine's record of what happened, not something an edit can set.
+      routine.lastSuccessfulRunAt = existing.lastSuccessfulRunAt
+      routine.consecutiveFailures = existing.consecutiveFailures
+      routine.stalledReason = existing.stalledReason
+      // Changing what it may do or what it is asked to do is a fresh start for a stuck one.
+      if RoutinePermissionPreflight.normalizedMode(routine.permissionMode)
+        != RoutinePermissionPreflight.normalizedMode(existing.permissionMode)
+        || routine.instruction != existing.instruction
+        || (routine.enabled && !existing.enabled)
+      {
+        routine.stalledReason = nil
+        if routine.consecutiveFailures ?? 0 >= RoutineHealth.stalledAfterFailures {
+          routine.consecutiveFailures = 0
+        }
+      }
+      routine.createdAt = existing.createdAt
       routine.revision = max(routines[index].revision + 1, routine.revision)
       routine.updatedAt = now
       routines[index] = routine
     } else {
+      routine.lastSuccessfulRunAt = nil
+      routine.consecutiveFailures = nil
+      routine.stalledReason = nil
       routine.createdAt = now
       routine.updatedAt = now
       routine.revision = max(1, routine.revision)
@@ -85,6 +104,19 @@ public final class RoutineStore: ObservableObject {
     }
     routines.removeAll { $0.id == id }
     try persist()
+  }
+
+  /// Records how a run went without counting as an edit: the revision and `updatedAt` stay.
+  /// Returns the updated routine, or nil when it no longer exists.
+  @discardableResult
+  public func recordHealth(id: UUID, _ change: (inout Routine) -> Void) -> Routine? {
+    guard let index = routines.firstIndex(where: { $0.id == id }) else { return nil }
+    var routine = routines[index]
+    change(&routine)
+    guard routine != routines[index] else { return routine }
+    routines[index] = routine
+    try? persist()
+    return routine
   }
 
   /// Steps that run straight after `routineID` finishes.

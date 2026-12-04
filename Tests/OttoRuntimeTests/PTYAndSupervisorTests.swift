@@ -165,6 +165,52 @@ private func waitForOutput(_ marker: String, probe: OutputProbe) async throws {
 
 @Suite("Agent supervisor")
 struct AgentSupervisorTests {
+  @Test("Stopping an idle OpenCode session is not reported as a failed run")
+  func intentionalStopOfOpenCodeIsNotAFailure() async throws {
+    // Changing the model stops the idle session so it can relaunch. The SIGTERM exit (143) and
+    // the answerless stream used to surface as "OpenCode completed without a response".
+    let supervisor = AgentSupervisor()
+    let id = try await supervisor.spawn(
+      provider: .openCode,
+      specification: ProcessLaunchSpec(
+        executable: "/bin/sh",
+        arguments: ["-c", #"printf 'ready\n'; while IFS= read -r line; do :; done"#],
+        workingDirectory: FileManager.default.currentDirectoryPath
+      ),
+      parser: .openCode(OpenCodeOutputParser()),
+      initialState: .idle,
+      executionMode: .interactiveProvider
+    )
+    try await waitForOutput("ready", id: id, supervisor: supervisor)
+    try await supervisor.stop(agentID: id)
+    try await waitForExit(id: id, supervisor: supervisor)
+    let snapshot = try await supervisor.snapshot(agentID: id)
+    #expect(snapshot.state == .stopped)
+    #expect(snapshot.exitCode != 0)
+    #expect(!snapshot.transcript.contains { $0.kind == .notice })
+  }
+
+  @Test("An OpenCode run that ends on its own without an answer still fails visibly")
+  func unansweredOpenCodeRunStillFails() async throws {
+    let supervisor = AgentSupervisor()
+    let id = try await supervisor.spawn(
+      provider: .openCode,
+      specification: ProcessLaunchSpec(
+        executable: "/bin/sh",
+        arguments: ["-c", "exit 1"],
+        workingDirectory: FileManager.default.currentDirectoryPath
+      ),
+      parser: .openCode(OpenCodeOutputParser())
+    )
+    try await waitForExit(id: id, supervisor: supervisor)
+    let snapshot = try await supervisor.snapshot(agentID: id)
+    #expect(snapshot.state == .failed)
+    #expect(
+      snapshot.transcript.contains {
+        $0.kind == .notice && $0.text.contains("completed without a response")
+      })
+  }
+
   @Test("Stale controls cannot stop or interrupt a replacement run")
   func staleRunControls() async throws {
     let supervisor = AgentSupervisor()

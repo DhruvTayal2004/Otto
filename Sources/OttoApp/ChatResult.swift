@@ -101,6 +101,9 @@ enum ChatResult {
         inbox.messages.allSatisfy({ !$0.sender.isEmpty && !$0.subject.isEmpty })
       else { return nil }
       return .inbox(inbox)
+    case _ where OttoAnswerCard.fences.contains(language):
+      // Invalid or incomplete cards return nil and stay an ordinary code block.
+      return OttoAnswerCard.parse(source).map(MarkdownBlockContent.answerCard)
     default: return nil
     }
   }

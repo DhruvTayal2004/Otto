@@ -12,6 +12,9 @@ extension ApplicationServices {
   @discardableResult
   public func saveRoutine(_ routine: Routine) async throws -> Routine {
     var candidate = routine
+    if routines.routine(id: candidate.id) == nil {
+      candidate.permissionMode = defaultRoutinePermissionMode(for: candidate)
+    }
     if candidate.enabled, case .webhook = candidate.trigger,
       (try await secrets.value(for: Self.routineWebhookSecretKey(candidate.id)))?.isEmpty != false
     {
@@ -20,6 +23,39 @@ extension ApplicationServices {
     let saved = try routines.save(candidate)
     try await syncMorningBriefIfMain(saved)
     return saved
+  }
+
+  /// The access a new automation starts with when its creator chose none (issue #132). One
+  /// whose instruction needs the browser, a shell, file writes or messaging gets "can make
+  /// changes" — never full access — but only when its bot or provider default already allows
+  /// that much. Otherwise it stays read only and its preflight names what is missing.
+  func defaultRoutinePermissionMode(
+    for routine: Routine,
+    providerDefault: (AgentProvider) -> String? = {
+      UserDefaults.standard.string(forKey: permissionKey($0))
+    }
+  ) -> String? {
+    guard routine.permissionMode == nil else { return routine.permissionMode }
+    guard !RoutinePermissionPreflight.evaluate(routine).requiredCapabilities.isEmpty else {
+      return nil
+    }
+    let ceiling: String?
+    switch routine.target {
+    case .spawnProfile(let profileID):
+      ceiling = agentProfiles.profile(id: profileID)?.permissionMode
+    case .spawnProvider(let raw):
+      let provider = AgentProvider.allCases.first {
+        $0.rawValue.caseInsensitiveCompare(raw) == .orderedSame
+      }
+      ceiling = provider.flatMap(providerDefault) ?? RoutinePermissionPreflight.workspaceWrite
+    case .existingAgent:
+      return nil
+    }
+    guard let ceiling,
+      RoutinePermissionPreflight.rank(ceiling)
+        >= RoutinePermissionPreflight.rank(RoutinePermissionPreflight.workspaceWrite)
+    else { return nil }
+    return RoutinePermissionPreflight.workspaceWrite
   }
 
   public func deleteRoutine(id: UUID) throws {
@@ -68,7 +104,9 @@ extension ApplicationServices {
         guard let self, let routine = self.routines.routine(id: id) else {
           throw ToolRegistryError.invalidInput("Routine not found")
         }
-        return RoutineDetail(routine: routine, recentRuns: self.routines.recentRuns(routineID: id))
+        return RoutineDetail(
+          routine: routine, recentRuns: self.routines.recentRuns(routineID: id),
+          isRunning: self.routineEngine.isRunning(routineID: id))
       })
     try await registry.register(
       RoutineCreateTool { [weak self] routine, _ in

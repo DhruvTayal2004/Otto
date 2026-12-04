@@ -108,6 +108,9 @@ public struct ProviderLiveText: Sendable, Equatable {
       } else if ["item.delta", "agent_message.delta", "agent_message_delta"].contains(type) {
         let delta = object["delta"] as? String ?? object["text"] as? String
         if let delta { streamedText += delta }
+      } else if type == "agent_message.reset" {
+        // Otto Harness streamed narration before tool calls; the answer streams afresh.
+        streamedText = ""
       }
     case .hermes:
       guard let type = object["type"] as? String,

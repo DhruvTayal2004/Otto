@@ -163,6 +163,10 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
   public var profileContext: String?
   /// Otto skills this agent may load, one "name — when to use it" line each.
   public var skills: [String]?
+  /// Channels and connections live in the workspace at launch, one line each ("Telegram —
+  /// connected as @otto_bot; paired to a private chat"). Names and status only: lines are
+  /// scrubbed of anything that looks like a credential before they are stored here.
+  public var connectedEcosystem: [String]?
   public var generatedAt: Date
 
   public init(
@@ -176,6 +180,7 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
     curationNudge: String? = nil,
     profileContext: String? = nil,
     skills: [String]? = nil,
+    connectedEcosystem: [String]? = nil,
     generatedAt: Date = .now
   ) {
     self.charter = charter
@@ -188,6 +193,7 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
     self.curationNudge = curationNudge
     self.profileContext = profileContext
     self.skills = skills
+    self.connectedEcosystem = connectedEcosystem.map(ConnectedEcosystem.sanitized)
     self.generatedAt = generatedAt
   }
 
@@ -267,6 +273,9 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
         \(skills.map { "- \($0)" }.joined(separator: "\n"))
         """)
     }
+    if let connectedEcosystem, !connectedEcosystem.isEmpty {
+      sections.append(ConnectedEcosystem.section(connectedEcosystem))
+    }
     sections.append("## Memory rules\n\n" + Self.memoryToolGuidance)
     if let curationNudge {
       sections.append("## Memory curation\n\n" + curationNudge)
@@ -321,7 +330,8 @@ public struct AgentMemoryBootstrapBuilder: Sendable {
     operating: CompactMemoryStore,
     permissionSummary: String,
     peerAgents: [String] = [],
-    skills: [String] = []
+    skills: [String] = [],
+    connectedEcosystem: [String] = []
   ) async -> AgentMemoryBootstrap {
     var layers = [AgentCharter.ottoSafetyLayer]
     if let projectCharterPath,
@@ -343,7 +353,59 @@ public struct AgentMemoryBootstrapBuilder: Sendable {
       peerAgents: peerAgents,
       curationNudge: BrainCurationPressure.measure(brainPath: brainPath).nudgeText,
       profileContext: profileContext,
-      skills: skills.isEmpty ? nil : skills
+      skills: skills.isEmpty ? nil : skills,
+      connectedEcosystem: connectedEcosystem.isEmpty ? nil : connectedEcosystem
     )
   }
+}
+
+/// The "Connected ecosystem" section of the bootstrap (issue #130): which messaging channels
+/// and connections exist in this workspace, so an agent knows Telegram is there without
+/// guessing or asking. Lines carry names and status only.
+public enum ConnectedEcosystem {
+  /// At most this many lines, each at most `maxLineLength` characters, keep the packet small.
+  public static let maxLines = 16
+  public static let maxLineLength = 240
+
+  public static func section(_ lines: [String]) -> String {
+    """
+    ## Connected ecosystem
+
+    Channels and connections live in this Otto workspace at launch (names and status only; \
+    credentials stay in the keychain and are never shown to agents):
+
+    \(lines.map { "- \($0)" }.joined(separator: "\n"))
+
+    To tell the person something proactively — a finished long task, something urgent, a file \
+    they should see — call Otto's notify.user tool. It picks a connected channel (Telegram when \
+    paired, otherwise a Mac notification or Home), so do not ask whether Telegram exists or try \
+    to reach it any other way. It is not for approvals: Otto asks for those itself.
+    """
+  }
+
+  /// Drops empty lines, bounds the count and length, and blanks anything credential-shaped: a
+  /// Telegram bot token, a bearer or API key, a long secret-looking run of characters, or an
+  /// email address.
+  public static func sanitized(_ lines: [String]) -> [String] {
+    lines.lazy
+      .map { $0.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+      .prefix(maxLines)
+      .map { line in
+        var text = line
+        for pattern in redactions {
+          text = text.replacingOccurrences(
+            of: pattern, with: "[redacted]", options: [.regularExpression, .caseInsensitive])
+        }
+        return text.count > maxLineLength ? String(text.prefix(maxLineLength - 1)) + "…" : text
+      }
+  }
+
+  static let redactions = [
+    #"\b[0-9]{5,20}:[A-Za-z0-9_-]{20,}\b"#,
+    #"\b(sk|pk|rk|xox[abpr]|ghp|gho|ghs|github_pat|glpat)[-_][A-Za-z0-9_-]{10,}"#,
+    #"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"#,
+    #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#,
+    #"\b[A-Za-z0-9+/_-]{32,}={0,2}"#,
+  ]
 }

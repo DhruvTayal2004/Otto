@@ -238,6 +238,10 @@ public actor AgentSupervisor {
     let successfulExitState: AgentLifecycleState
     var outputEnded: Bool
     var pendingExitCode: Int32?
+    /// Set when Otto itself terminated the process: a stop, or the relaunch behind a model
+    /// change. The SIGTERM exit and the unanswered stream that follow are then the expected
+    /// result of that request and must not be reported as the provider failing.
+    var stopRequested = false
     var promptTextFilter = InteractiveTextFilter()
     var promptScanBuffer: String
     var activeInteractivePrompt: String?
@@ -888,8 +892,10 @@ public actor AgentSupervisor {
     guard var agent = agents[agentID] else { throw RuntimeError.agentNotFound(agentID) }
     let liveEntries = agent.snapshot.transcript
     agent.snapshot.transcript.removeAll(keepingCapacity: true)
-    for turn in turns {
-      appendTranscript(turn.role, text: turn.text, to: &agent)
+    // Restored steps are capped so they can never push older messages out of the bounded
+    // transcript; the cap is idempotent, so turns already capped by the store pass unchanged.
+    for turn in ProviderSessionStore.cappingRestoredSteps(turns) {
+      appendTranscript(turn.role, kind: turn.kind, text: turn.text, detail: turn.detail, to: &agent)
     }
     for entry in liveEntries {
       appendTranscript(
@@ -1001,6 +1007,7 @@ public actor AgentSupervisor {
     denyPendingPermissions(agentID: agentID)
     cancelPendingChoices(agentID: agentID)
     try agent.process.terminate()
+    agent.stopRequested = true
     transition(&agent, to: .stopped, confidence: 1)
     agents[agentID] = agent
     refreshDelegatingParent(agentID)
@@ -1014,6 +1021,7 @@ public actor AgentSupervisor {
     denyPendingPermissions(agentID: agentID)
     cancelPendingChoices(agentID: agentID)
     try agent.process.terminate()
+    agent.stopRequested = true
     transition(&agent, to: .stopped, confidence: 1)
     agents[agentID] = agent
     refreshDelegatingParent(agentID)
@@ -1963,9 +1971,13 @@ public actor AgentSupervisor {
     agent.outputEnded = true
     // Providers that mark a finished turn by closing the stream rather than by a terminating
     // record report their result here; the rest return nothing because they already have.
+    // A stream that Otto cut short has no answer by design. OpenCode's parser reads an empty
+    // stream as "completed without a response", which is true of a crash and false of a stop.
+    let stopped = agent.stopRequested
     for event in agent.parser.finish() {
       switch event {
       case .state(let state, let confidence):
+        if stopped, state == .failed { continue }
         transition(&agent, to: state, confidence: confidence)
       case .result(let result):
         agent.snapshot.structuredResult = result
@@ -1973,6 +1985,7 @@ public actor AgentSupervisor {
         appendTranscript(.assistant, text: result.summaryCandidate, to: &agent)
         attachTurnStats(result, to: &agent)
       case .diagnostic(let message):
+        if stopped { continue }
         appendTranscript(.activity, kind: .notice, text: message, to: &agent)
       case .childStarted(let child):
         agent.snapshot.childRuns.append(child)
@@ -2005,14 +2018,15 @@ public actor AgentSupervisor {
     agent.snapshot.exitCode = code
     agent.snapshot.processID = nil
     if ![.done, .failed, .interrupted, .stopped].contains(agent.snapshot.state) {
-      transition(
-        &agent,
-        to: code == 0 ? agent.successfulExitState : .failed,
-        confidence: 1
-      )
+      // Output still draining after the stop can report WORKING again; the exit that follows is
+      // still Otto's own SIGTERM (143), not a failure.
+      let exitState: AgentLifecycleState =
+        agent.stopRequested ? .stopped : (code == 0 ? agent.successfulExitState : .failed)
+      transition(&agent, to: exitState, confidence: 1)
     }
     eventContinuation.yield(.exited(agentID: id, code: code))
-    eventBus.publish(OttoEvent(type: .agentExited, nodeID: id, exitCode: code))
+    eventBus.publish(
+      OttoEvent(type: .agentExited, nodeID: id, state: agent.snapshot.state, exitCode: code))
     archive(agent)
     if agent.scheduledWorker {
       Task { await resourceScheduler.release(id) }

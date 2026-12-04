@@ -72,7 +72,13 @@ public struct HarnessCompactor: Sendable {
     session: HarnessSession, pending: HarnessMessage, overheadTokens: Int
   ) -> Int {
     overheadTokens + estimateTokens(session.compaction?.summary ?? "")
-      + (session.messages + [pending]).reduce(0) { $0 + estimateTokens($1.content) + 4 }
+      + (session.messages + [pending]).reduce(0) { $0 + messageTokens($1) }
+  }
+
+  /// A message's cost: its text, plus a flat allowance per inline image.
+  public static func messageTokens(_ message: HarnessMessage) -> Int {
+    estimateTokens(message.content) + 4
+      + (message.images?.count ?? 0) * HarnessImages.estimatedTokensPerImage
   }
 
   /// Compacts when the next request would pass the trigger, or always when `force` is set (the
@@ -151,7 +157,7 @@ public struct HarnessCompactor: Sendable {
     var count = 0
     var used = 0
     for message in messages.reversed() {
-      let cost = Self.estimateTokens(message.content) + 4
+      let cost = Self.messageTokens(message)
       if count >= 2, used + cost > budget { break }
       used += cost
       count += 1
@@ -200,7 +206,10 @@ public struct HarnessCompactor: Sendable {
   }
 
   static func summariserPrompt(_ previous: String, _ messages: [HarnessMessage]) -> String {
-    let transcript = messages.map { "\($0.role.rawValue): \($0.content)" }
+    let transcript = messages.map { message in
+      let images = (message.images ?? []).map { "\n[image: \($0.path)]" }.joined()
+      return "\(message.role.rawValue): \(message.content)\(images)"
+    }
       .joined(separator: "\n\n")
     return """
       Summary so far:

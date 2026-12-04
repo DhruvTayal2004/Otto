@@ -48,9 +48,49 @@ public struct RoutineWebhookReceiveInput: Codable, Sendable {
 public struct RoutineDetail: Codable, Sendable, Equatable {
   public var routine: Routine
   public var recentRuns: [RoutineRunRecord]
-  public init(routine: Routine, recentRuns: [RoutineRunRecord]) {
+  /// How the automation is doing, with a plain-English reason when it needs attention.
+  public var health: RoutineHealth?
+  /// Whether its access matches what its instruction needs.
+  public var preflight: RoutinePermissionPreflight?
+  public var isRunning: Bool?
+  public init(routine: Routine, recentRuns: [RoutineRunRecord], isRunning: Bool? = nil) {
     self.routine = routine
     self.recentRuns = recentRuns
+    self.health = routine.health
+    self.preflight = routine.preflight
+    self.isRunning = isRunning
+  }
+}
+
+/// One automation in `routine.list`: every field of the routine, plus `health` and
+/// `preflight`. Decoding as a plain `Routine` still works; the extra keys are ignored.
+public struct RoutineListEntry: Codable, Sendable, Equatable {
+  public var routine: Routine
+  public var health: RoutineHealth
+  public var preflight: RoutinePermissionPreflight
+
+  public init(_ routine: Routine) {
+    self.routine = routine
+    self.health = routine.health
+    self.preflight = routine.preflight
+  }
+
+  private enum Keys: String, CodingKey { case health, preflight }
+
+  public init(from decoder: Decoder) throws {
+    routine = try Routine(from: decoder)
+    let container = try decoder.container(keyedBy: Keys.self)
+    health = try container.decodeIfPresent(RoutineHealth.self, forKey: .health) ?? routine.health
+    preflight =
+      try container.decodeIfPresent(RoutinePermissionPreflight.self, forKey: .preflight)
+      ?? routine.preflight
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    try routine.encode(to: encoder)
+    var container = encoder.container(keyedBy: Keys.self)
+    try container.encode(health, forKey: .health)
+    try container.encode(preflight, forKey: .preflight)
   }
 }
 public struct RoutineTestRunOutput: Codable, Sendable, Equatable {
@@ -124,21 +164,27 @@ public struct RoutineToolHandlers: Sendable {
 
 public struct RoutineListTool: OttoTool {
   public static let definition = ToolDefinition(
-    name: "routine.list", description: "Lists workspace routines and their current status.",
+    name: "routine.list",
+    description:
+      "Lists workspace routines and their current status. Each has health.status (healthy, paused, needsAttention or stalled) with a plain-English health.reason, health.lastSuccessfulRunAt and health.consecutiveFailures, and preflight.missing naming any access it lacks for what its instruction asks.",
     inputSchema: .objectSchema(), outputSchema: .objectSchema(), requiredScopes: [.agentRead],
     riskLevel: .read)
   private let handler: @MainActor @Sendable () async throws -> [Routine]
   public init(handler: @escaping @MainActor @Sendable () async throws -> [Routine]) {
     self.handler = handler
   }
-  public func call(_ input: RoutineListInput, context: ToolContext) async throws -> [Routine] {
-    try await handler()
+  public func call(_ input: RoutineListInput, context: ToolContext) async throws
+    -> [RoutineListEntry]
+  {
+    try await handler().map(RoutineListEntry.init)
   }
 }
 
 public struct RoutineGetTool: OttoTool {
   public static let definition = ToolDefinition(
-    name: "routine.get", description: "Gets a routine definition and recent runs.",
+    name: "routine.get",
+    description:
+      "Gets a routine definition, recent runs, its health (healthy, paused, needsAttention or stalled, with a reason) and a permission preflight listing any access it lacks.",
     inputSchema: routineIDSchema, outputSchema: .objectSchema(), requiredScopes: [.agentRead],
     riskLevel: .read)
   private let handler: @MainActor @Sendable (UUID) async throws -> RoutineDetail
@@ -154,15 +200,17 @@ public struct RoutineCreateTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "routine.create",
     description:
-      "Creates an automation. Bots and sessions can set enabled to true to turn it on, or false to save it paused. Webhook automations need a signing secret configured before they can turn on. To chain it into a flow, set runAfter to {\"routineID\": \"<UUID>\", \"when\": \"succeeded\"|\"failed\"|\"finished\"}; it then runs when that routine finishes and receives its answer as untrusted payload. To have the user approve each answer first, set reviewOnHome to true: the answer waits on their Home page to approve, comment on or reject, and following steps run only once approved. afterApproval (optional) is what the same agent then does with the approved text, e.g. \"Post it in #tips on Discord\".",
+      "Creates an automation. Bots and sessions can set enabled to true to turn it on, or false to save it paused. Webhook automations need a signing secret configured before they can turn on. To chain it into a flow, set runAfter to {\"routineID\": \"<UUID>\", \"when\": \"succeeded\"|\"failed\"|\"finished\"}; it then runs when that routine finishes and receives its answer as untrusted payload. To have the user approve each answer first, set reviewOnHome to true: the answer waits on their Home page to approve, comment on or reject, and following steps run only once approved. afterApproval (optional) is what the same agent then does with the approved text, e.g. \"Post it in #tips on Discord\". permissionMode is readOnly, workspaceWrite or unrestricted; when omitted, an automation whose instruction needs the browser, shell, file writes or messaging starts as workspaceWrite if its bot or provider default allows it. The result includes preflight.missing, naming any access the run still lacks — fix that before turning it on, or its runs are recorded as not started.",
     inputSchema: routineSchema, outputSchema: .objectSchema(), requiredScopes: [.canvasWrite],
     riskLevel: .consequential)
   private let handler: @MainActor @Sendable (Routine, ToolContext) async throws -> Routine
   public init(
     handler: @escaping @MainActor @Sendable (Routine, ToolContext) async throws -> Routine
   ) { self.handler = handler }
-  public func call(_ input: RoutineMutationInput, context: ToolContext) async throws -> Routine {
-    try await handler(input.routine, context)
+  public func call(_ input: RoutineMutationInput, context: ToolContext) async throws
+    -> RoutineListEntry
+  {
+    RoutineListEntry(try await handler(input.routine, context))
   }
 }
 
@@ -177,8 +225,10 @@ public struct RoutineUpdateTool: OttoTool {
   public init(
     handler: @escaping @MainActor @Sendable (Routine, ToolContext) async throws -> Routine
   ) { self.handler = handler }
-  public func call(_ input: RoutineMutationInput, context: ToolContext) async throws -> Routine {
-    try await handler(input.routine, context)
+  public func call(_ input: RoutineMutationInput, context: ToolContext) async throws
+    -> RoutineListEntry
+  {
+    RoutineListEntry(try await handler(input.routine, context))
   }
 }
 

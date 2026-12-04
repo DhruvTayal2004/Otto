@@ -72,6 +72,8 @@ final class OttoSpaceRuntime: Identifiable {
       if store.isAwaitingRestore { await store.restore() }
       await BrowserRendererPool.configure(store: store, runtime: services.browserRuntime)
       await services.start()
+      // Watchers poll once a minute and the Mac's sleep/wake drives "Welcome back".
+      services.startProactiveBackground()
       services.websiteAccounts.onOpenLogin = { [weak services = services] id in
         guard let services else { return }
         PrivateWebsiteLoginWindows.shared.open(id, service: services.websiteAccounts)

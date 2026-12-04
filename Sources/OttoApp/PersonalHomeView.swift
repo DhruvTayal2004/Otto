@@ -941,8 +941,8 @@ struct PersonalHomeView: View {
 
   private func attentionReason(_ item: AgentAttentionItem) -> String {
     guard let finding = services.watchdogFindings[item.nodeID], finding.kind == .waitingOnPerson
-    else { return item.reason }
-    return "\(finding.reason). \(item.reason)"
+    else { return item.labelledReason }
+    return "\(finding.reason). \(item.labelledReason)"
   }
 
   private func stuckAgentRow(_ finding: AgentWatchdogFinding) -> some View {

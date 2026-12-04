@@ -147,6 +147,9 @@ struct MarkdownMessageView: View, Equatable {
     case .inbox(let inbox):
       ChatInboxCard(storageScope: resultScope, inbox: inbox, scale: scale, palette: palette)
 
+    case .answerCard(let card):
+      AnswerCardView(card: card, scale: scale)
+
     case .rule:
       Rectangle()
         .fill(palette.paper.opacity(0.12))
@@ -498,6 +501,7 @@ private struct CodeBlockView: View {
 enum MarkdownBlockContent: Equatable {
   case email(ChatEmailDraft)
   case inbox(ChatInbox)
+  case answerCard(OttoAnswerCard)
   case paragraph(String)
   case heading(level: Int, text: String)
   case code(language: String?, code: String)

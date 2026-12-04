@@ -59,9 +59,9 @@ struct AssistantResponsePresentation {
     hasDetails = false
   }
 
-  private static func isVisual(_ block: MarkdownBlockContent) -> Bool {
+  static func isVisual(_ block: MarkdownBlockContent) -> Bool {
     switch block {
-    case .image, .table, .email, .inbox: true
+    case .image, .table, .email, .inbox, .answerCard: true
     case .code(let language, _): language?.lowercased() == "mermaid"
     default: false
     }

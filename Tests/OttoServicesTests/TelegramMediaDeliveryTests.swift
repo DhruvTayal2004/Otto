@@ -180,6 +180,14 @@ final class FakeBotAPI: @unchecked Sendable {
   private var _fileRequests: [String] = []
   private var _sentMessages: [String] = []
   private var _polls: [String] = []
+  private var _uploads: [Upload] = []
+
+  /// One multipart upload: the Bot API method, its Content-Type header and raw body.
+  struct Upload {
+    let method: String
+    let contentType: String
+    let body: Data
+  }
 
   init(token: String, videoBytes: Data = Data(), updates: String = FakeBotAPI.albumUpdates) {
     self.token = token
@@ -194,6 +202,7 @@ final class FakeBotAPI: @unchecked Sendable {
   var fileRequests: [String] { lock.withLock { _fileRequests } }
   var hasPendingUpdates: Bool { lock.withLock { !batches.isEmpty } }
   var sentMessages: [String] { lock.withLock { _sentMessages } }
+  var uploads: [Upload] { lock.withLock { _uploads } }
   /// What each getUpdates poll was answered with, for diagnostics.
   var polls: [String] { lock.withLock { _polls } }
 
@@ -225,6 +234,12 @@ final class FakeBotAPI: @unchecked Sendable {
     case "sendMessage":
       lock.withLock { _sentMessages.append(arguments["text"] as? String ?? "") }
       return Data(#"{"ok":true,"result":{"message_id":99}}"#.utf8)
+    case "sendPhoto", "sendVideo", "sendDocument":
+      let upload = Upload(
+        method: method, contentType: request.value(forHTTPHeaderField: "Content-Type") ?? "",
+        body: body)
+      lock.withLock { _uploads.append(upload) }
+      return Data(#"{"ok":true,"result":{"message_id":100}}"#.utf8)
     default:
       return Data(#"{"ok":true,"result":true}"#.utf8)
     }

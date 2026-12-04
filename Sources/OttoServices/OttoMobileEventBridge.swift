@@ -147,7 +147,10 @@ public final class OttoMobileEventBridge {
             content: RunEventContent(
               runID: activeRunIDs.removeValue(forKey: nodeID) ?? event.runID,
               state: .stopped,
-              detail: event.exitCode.map { "Provider exited with code \($0)" }
+              // A stopped run that exits non-zero was terminated by Otto (SIGTERM, 143): a
+              // stop or a model change. That code describes Otto's request, not a provider fault.
+              detail: event.state == .stopped && event.exitCode != 0
+                ? nil : event.exitCode.map { "Provider exited with code \($0)" }
             )
           ))
       case .agentOutputAppended, .botPresenceChanged, .botMessageDelivered, .botNeedsUser,

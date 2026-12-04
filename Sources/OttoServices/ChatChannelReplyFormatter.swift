@@ -18,6 +18,7 @@ public enum ChatChannelReplyFormatter {
   public static let telegramChunkLimit = 3_500
   static let detailsNote = "(More detail in Otto on your Mac.)"
   static let diagramNote = "(diagram in Otto)"
+  static let cardNote = "(summary card in Otto)"
 
   // MARK: Inbound
 
@@ -151,6 +152,10 @@ public enum ChatChannelReplyFormatter {
     if language == "mermaid" { return [diagramNote] }
     if OttoTranscriptMarkers.emailFences.contains(language) { return emailDraft(body) }
     if OttoTranscriptMarkers.inboxFences.contains(language) { return ["(inbox in Otto)"] }
+    if OttoAnswerCard.fences.contains(language) {
+      // The card's figures are the answer, so they travel as one plain line.
+      return [OttoAnswerCard.parse(body.joined(separator: "\n"))?.plainText ?? cardNote]
+    }
     if language.hasPrefix("otto-") || language.hasPrefix("muse-") {
       return ["(\(language.dropFirst(5)) card in Otto)"]
     }

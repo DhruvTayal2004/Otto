@@ -26,25 +26,53 @@ public struct AnthropicMessagesBackend: HarnessModelBackend {
 
   public func complete(_ request: HarnessBackendRequest) async throws -> HarnessBackendResponse {
     let messages = try requestMessages(for: request)
+    let urlRequest = try makeURLRequest(
+      body: requestBody(for: request, messages: messages, stream: false))
+    let (data, response) = try await session.data(for: urlRequest)
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      throw HarnessError.providerRequestFailed(
+        "Anthropic request failed: \(HarnessSSE.errorMessage(data))")
+    }
+    return try parseResponse(data, priorMessages: messages)
+  }
+
+  public func complete(
+    _ request: HarnessBackendRequest, onTextDelta: @Sendable (String) -> Void
+  ) async throws -> HarnessBackendResponse {
+    let messages = try requestMessages(for: request)
+    let urlRequest = try makeURLRequest(
+      body: requestBody(for: request, messages: messages, stream: true))
+    var accumulator = AnthropicStreamAccumulator()
+    switch try await HarnessSSE.stream(
+      urlRequest, session: session,
+      onObject: { object in
+        if let delta = try accumulator.ingest(object) { onTextDelta(delta) }
+      })
+    {
+    case .completed:
+      let data = try JSONSerialization.data(withJSONObject: accumulator.responseObject)
+      return try parseResponse(data, priorMessages: messages)
+    case .unsupported:
+      return try await complete(request)
+    case .httpError(_, let body):
+      throw HarnessError.providerRequestFailed(
+        "Anthropic request failed: \(HarnessSSE.errorMessage(body))")
+    }
+  }
+
+  private func makeURLRequest(body: Data) -> URLRequest {
     var urlRequest = URLRequest(url: endpoint)
     urlRequest.httpMethod = "POST"
     urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
     urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
     urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
-    urlRequest.httpBody = try requestBody(for: request, messages: messages)
-    let (data, response) = try await session.data(for: urlRequest)
-    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-      let message =
-        ((object?["error"] as? [String: Any])?["message"] as? String)
-        ?? String(decoding: data.prefix(2_000), as: UTF8.self)
-      throw HarnessError.providerRequestFailed("Anthropic request failed: \(message)")
-    }
-    return try parseResponse(data, priorMessages: messages)
+    urlRequest.httpBody = body
+    return urlRequest
   }
 
-  func requestBody(for request: HarnessBackendRequest, messages: [JSONValue]? = nil) throws -> Data
-  {
+  func requestBody(
+    for request: HarnessBackendRequest, messages: [JSONValue]? = nil, stream: Bool = false
+  ) throws -> Data {
     let messages = try messages ?? requestMessages(for: request)
     var body: [String: JSONValue] = [
       "model": .string(request.modelID),
@@ -52,6 +80,7 @@ public struct AnthropicMessagesBackend: HarnessModelBackend {
       "system": .string(request.systemInstructions),
       "messages": .array(messages),
     ]
+    if stream { body["stream"] = .bool(true) }
     if !request.tools.isEmpty {
       let names = HarnessToolNaming.safeNames(request.tools)
       body["tools"] = .array(
@@ -102,15 +131,25 @@ public struct AnthropicMessagesBackend: HarnessModelBackend {
       providerContinuation: .object(["messages": .array(continuationMessages)]),
       text: text.joined(separator: "\n"),
       toolCalls: toolCalls,
-      usage: HarnessTokenUsage.parse(object["usage"]))
+      usage: HarnessTokenUsage.parse(object["usage"]),
+      stopReason: HarnessStopReason.normalize(object["stop_reason"] as? String))
   }
 
   private func requestMessages(for request: HarnessBackendRequest) throws -> [JSONValue] {
     switch request.input {
     case .conversation(let messages):
-      return messages.map {
-        .object(["role": .string($0.role.rawValue), "content": .string($0.content)])
-      }
+      return HarnessImages.messages(
+        messages,
+        textBlock: { .object(["type": .string("text"), "text": .string($0)]) },
+        imageBlock: {
+          .object([
+            "type": .string("image"),
+            "source": .object([
+              "type": .string("base64"), "media_type": .string($0.mimeType),
+              "data": .string($0.base64),
+            ]),
+          ])
+        })
     case .toolResults(let results):
       guard case .object(let continuation) = request.providerContinuation,
         case .array(var messages) = continuation["messages"]

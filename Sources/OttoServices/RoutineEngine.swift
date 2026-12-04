@@ -26,6 +26,16 @@ public struct RoutineFirePayload: Sendable, Equatable {
   }
 }
 
+/// An automation run's agent parked on an approval: what it asked for and since when.
+public struct RoutinePermissionWait: Sendable, Equatable {
+  public var reason: String
+  public var since: Date
+  public init(reason: String, since: Date) {
+    self.reason = reason
+    self.since = since
+  }
+}
+
 public enum RoutineFireResult: Sendable, Equatable {
   case fired(runID: UUID, agentNodeID: UUID)
   case skipped(reason: String)
@@ -46,6 +56,11 @@ public final class RoutineEngine {
   public typealias RetryGate = @MainActor @Sendable (Routine) -> Bool
   /// Whether this app may fire schedules right now. See `RoutineSchedulerLock`.
   public typealias ScheduleGate = @MainActor @Sendable () -> Bool
+  /// Whether a run's agent is waiting on an approval, and since when. Nil when it is not.
+  public typealias PermissionWaitProbe =
+    @MainActor @Sendable (UUID) async -> RoutinePermissionWait?
+  /// Ends a run that waited too long for an approval: routine, agent node, plain reason.
+  public typealias StallHandler = @MainActor @Sendable (Routine, UUID, String) async -> Void
 
   public nonisolated static let minimumIntervalSeconds = 60
   public nonisolated static let maximumPayloadBytes = 65_536
@@ -56,6 +71,8 @@ public final class RoutineEngine {
   /// A retry that comes due this much later than planned (the Mac slept, the app was suspended)
   /// is dropped; the next scheduled run covers it.
   public nonisolated static let retryLatenessToleranceSeconds: Double = 60
+  /// How long an automation's agent may wait on an approval before the run counts as stalled.
+  public nonisolated static let defaultPermissionWaitLimitSeconds: Double = 15 * 60
 
   private struct ActiveRun {
     var record: RoutineRunRecord
@@ -88,6 +105,9 @@ public final class RoutineEngine {
   private var pendingRetries: [UUID: PendingRetry] = [:]
   private let tickSeconds: Double
   private let scheduleGate: ScheduleGate
+  private let permissionWaitProbe: PermissionWaitProbe
+  private let stallHandler: StallHandler
+  private let permissionWaitLimitSeconds: Double
   private var tickTask: Task<Void, Never>?
   private var eventTask: Task<Void, Never>?
   private var nextRunAt: [UUID: Date] = [:]
@@ -109,9 +129,15 @@ public final class RoutineEngine {
     reviewHandler: @escaping ReviewHandler = { _, _, _, _, _ in },
     failureDetailProvider: @escaping ResultProvider = { _ in nil },
     retryDelaySeconds: Double = RoutineEngine.defaultRetryDelaySeconds,
-    retryGate: @escaping RetryGate = { _ in true }
+    retryGate: @escaping RetryGate = { _ in true },
+    permissionWaitProbe: @escaping PermissionWaitProbe = { _ in nil },
+    stallHandler: @escaping StallHandler = { _, _, _ in },
+    permissionWaitLimitSeconds: Double = RoutineEngine.defaultPermissionWaitLimitSeconds
   ) {
     self.store = store
+    self.permissionWaitProbe = permissionWaitProbe
+    self.stallHandler = stallHandler
+    self.permissionWaitLimitSeconds = permissionWaitLimitSeconds
     self.failureDetailProvider = failureDetailProvider
     self.retryDelaySeconds = retryDelaySeconds
     self.retryGate = retryGate
@@ -159,6 +185,12 @@ public final class RoutineEngine {
     pendingRetries.removeAll()
   }
 
+  /// Whether a run of this routine is in progress.
+  public func isRunning(routineID: UUID) -> Bool { activeByRoutine[routineID] != nil }
+
+  /// The routine an agent is doing a run for, if any.
+  public func routineID(forAgent nodeID: UUID) -> UUID? { routinesByAgent[nodeID]?.first }
+
   /// Runs waiting for their automatic retry, keyed by routine. For tests and diagnostics.
   public var pendingRetryRunIDs: [UUID: UUID] { pendingRetries.mapValues(\.failedRunID) }
 
@@ -192,6 +224,19 @@ public final class RoutineEngine {
       if routine.concurrency == .queueLatest { queuedLatest[routine.id] = payload }
       try recordSkip(routine, payload: payload, reason: "overlap")
       return .skipped(reason: "overlap")
+    }
+
+    // A run that cannot do its job at its access level would only park on an approval nobody
+    // sees. Record exactly what is missing instead of starting it (issues #131, #132).
+    let preflight = RoutinePermissionPreflight.evaluate(routine)
+    if let missing = preflight.missing.first {
+      try store.appendRun(
+        RoutineRunRecord(
+          routineID: routine.id, triggerSummary: routine.triggerSummary,
+          payloadDigest: payload.text.map(Self.digest), outcome: .failed,
+          error: "Not started: \(missing)", retryOfRunID: payload.retryOfRunID))
+      store.recordHealth(id: routine.id) { $0.lastError = missing }
+      return .skipped(reason: "permission: \(missing)")
     }
 
     let prompt = try Self.composePrompt(
@@ -232,6 +277,7 @@ public final class RoutineEngine {
       var failed = advanced
       failed.lastError = error.localizedDescription
       _ = try? store.save(failed)
+      noteOutcome(routineID: routine.id, outcome: .failed, error: error.localizedDescription)
       let retrying = scheduleRetryIfTransient(
         routineID: routine.id, failedRunID: record.runID, payload: payload,
         ignoredEnabled: ignoreEnabled, verdict: RoutineFailureClassifier.classify(error),
@@ -439,6 +485,7 @@ public final class RoutineEngine {
   }
 
   func tick(now: Date) async {
+    await checkStalledRuns(now: now)
     // Two Otto apps on one workspace share its automations. Only one of them fires schedules;
     // the other still moves each due time on, so it has no backlog to replay if it takes over.
     let firesSchedules = scheduleGate()
@@ -537,6 +584,7 @@ public final class RoutineEngine {
       }
     }
     try? store.appendRun(active.record)
+    noteOutcome(routineID: routineID, outcome: active.record.outcome, error: active.record.error)
     eventBus.publish(
       OttoEvent(
         type: .routineCompleted, nodeID: nodeID, routineID: routineID,
@@ -557,6 +605,65 @@ public final class RoutineEngine {
       let routine = store.routine(id: routineID)
     {
       _ = try? await fire(routine, payload: queued)
+    }
+  }
+
+  /// Keeps the routine's health record in step with how its runs end.
+  private func noteOutcome(routineID: UUID, outcome: RoutineRunOutcome, error: String?) {
+    switch outcome {
+    case .completed, .noChange:
+      store.recordHealth(id: routineID) { routine in
+        routine.lastSuccessfulRunAt = .now
+        routine.consecutiveFailures = 0
+        routine.stalledReason = nil
+      }
+    case .failed:
+      store.recordHealth(id: routineID) { routine in
+        routine.consecutiveFailures = (routine.consecutiveFailures ?? 0) + 1
+        if let error, !error.isEmpty { routine.lastError = error }
+      }
+    case .running, .skipped:
+      break
+    }
+  }
+
+  /// Ends runs whose agent has waited on an approval for longer than the limit. The run is
+  /// recorded as failed with what it was waiting for, the routine is marked stalled, and the
+  /// agent is stopped so it cannot keep asking (issues #131, #136).
+  func checkStalledRuns(now: Date) async {
+    for (routineID, active) in activeByRoutine {
+      guard let nodeID = active.record.agentNodeID,
+        let wait = await permissionWaitProbe(nodeID),
+        now.timeIntervalSince(wait.since) >= permissionWaitLimitSeconds,
+        var run = activeByRoutine.removeValue(forKey: routineID)
+      else { continue }
+      routinesByAgent[nodeID]?.remove(routineID)
+      if routinesByAgent[nodeID]?.isEmpty == true { routinesByAgent[nodeID] = nil }
+      let minutes = max(1, Int((now.timeIntervalSince(wait.since) / 60).rounded()))
+      let asked = String(wait.reason.prefix(160))
+      let reason =
+        "Waited \(minutes) min for approval of “\(asked)” and nobody answered, so the run "
+        + "was stopped. Check its access in Automations or answer approvals sooner."
+      run.record.outcome = .failed
+      run.record.error = "Stalled: \(reason)"
+      run.record.durationMs = Self.milliseconds(since: run.started)
+      try? store.appendRun(run.record)
+      store.recordHealth(id: routineID) { routine in
+        routine.consecutiveFailures = (routine.consecutiveFailures ?? 0) + 1
+        routine.stalledReason = reason
+        routine.lastError = "Stalled waiting for approval"
+      }
+      eventBus.publish(
+        OttoEvent(
+          type: .routineCompleted, nodeID: nodeID, routineID: routineID,
+          runID: run.record.runID, outcome: RoutineRunOutcome.failed.rawValue))
+      if let routine = store.routine(id: routineID) {
+        await stallHandler(routine, nodeID, reason)
+      }
+      // Whatever was queued behind it would park on the same approval.
+      queuedLatest[routineID] = nil
+      await fireFollowers(
+        of: routineID, outcome: .failed, result: reason, depth: run.chainDepth)
     }
   }
 

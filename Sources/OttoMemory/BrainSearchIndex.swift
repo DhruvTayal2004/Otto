@@ -120,6 +120,17 @@ final class BrainSearchIndex {
       LIMIT ?
       """
     ) { statement in
+      // The bounded query keeps this fast; the deadline is what guarantees it. SQLite abandons
+      // the statement when the handler returns non-zero, and the hits read so far still stand.
+      var deadline = DispatchTime.now().uptimeNanoseconds + Self.searchTimeoutNanoseconds
+      sqlite3_progress_handler(
+        database, 10_000,
+        { context in
+          guard let context else { return 0 }
+          let deadline = context.assumingMemoryBound(to: UInt64.self).pointee
+          return DispatchTime.now().uptimeNanoseconds > deadline ? 1 : 0
+        }, &deadline)
+      defer { sqlite3_progress_handler(database, 0, nil, nil) }
       bind(statement, 1, sanitized)
       sqlite3_bind_double(statement, 2, minTrust)
       bind(statement, 3, authorisedProfileID?.uuidString ?? "")
@@ -221,17 +232,69 @@ final class BrainSearchIndex {
     return count
   }
 
+  /// A memory search runs inline on every prompt, so it has to be cheap whatever the prompt is.
+  /// A pasted 40 KB transcript once became a several-thousand-term OR query whose `snippet()`
+  /// scoring held a CPU core for minutes and queued every later prompt behind it.
+  static let maximumQueryTerms = 16
+  static let maximumQueryCharacters = 500
+  static let maximumTermCharacters = 48
+  static let searchTimeoutNanoseconds: UInt64 = 1_500_000_000
+
   /// User/agent queries are not FTS syntax: quote every token so operators, dashes, and colons
   /// in natural text cannot break or subvert the match expression. Tokens combine with OR —
   /// memory search surfaces ranked candidates for a natural-language question ("what did we
   /// decide about sessions?"), where requiring every word would return nothing.
+  ///
+  /// The expression is bounded: pasted blocks are set aside, only the opening of what remains is
+  /// read, and at most `maximumQueryTerms` distinct meaningful terms are kept.
   static func matchExpression(for query: String) -> String {
-    query
-      .split(whereSeparator: { $0.isWhitespace })
-      .map { token in "\"\(token.replacingOccurrences(of: "\"", with: ""))\"" }
-      .filter { $0 != "\"\"" }
+    var seen = Set<String>()
+    var terms: [String] = []
+    for token in searchableText(query).split(whereSeparator: { $0.isWhitespace }) {
+      let term = String(token.replacingOccurrences(of: "\"", with: "").prefix(maximumTermCharacters))
+      let key = term.lowercased().trimmingCharacters(in: .punctuationCharacters)
+      // A term of punctuation alone tokenises to nothing and matches nothing.
+      guard !key.isEmpty, seen.insert(key).inserted else { continue }
+      terms.append(term)
+    }
+    // Common words match most records and only add scoring work. They are kept when the query
+    // has nothing else, so "what is this" still searches rather than returning nothing.
+    let meaningful = terms.filter {
+      !stopwords.contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters))
+    }
+    return (meaningful.isEmpty ? terms : meaningful)
+      .prefix(maximumQueryTerms)
+      .map { "\"\($0)\"" }
       .joined(separator: " OR ")
   }
+
+  /// The part of a prompt worth searching memory for: what the person typed, not what they
+  /// pasted. A prompt that is only a paste falls back to the opening of the pasted text.
+  static func searchableText(_ query: String) -> String {
+    let typed = query.replacing(pastedBlock, with: " ")
+    let source =
+      typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? query.replacing(pastedTag, with: " ") : typed
+    return String(source.prefix(maximumQueryCharacters))
+  }
+
+  /// Matches the blocks the composer wraps pasted text in (`<pasted_text index="1">…`), and the
+  /// `<pasted_content>` form other clients use. A block left unclosed runs to the end.
+  nonisolated(unsafe) private static let pastedBlock =
+    /<pasted_(?:text|content)\b[^>]*>.*?(?:<\/pasted_(?:text|content)\b[^>]*>|$)/
+    .dotMatchesNewlines().ignoresCase()
+  nonisolated(unsafe) private static let pastedTag =
+    /<\/?pasted_(?:text|content)\b[^>]*>/.ignoresCase()
+
+  private static let stopwords: Set<String> = [
+    "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be",
+    "been", "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have",
+    "he", "her", "here", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just",
+    "me", "my", "no", "not", "of", "on", "or", "our", "out", "she", "so", "some", "than", "that",
+    "the", "their", "them", "then", "there", "these", "they", "this", "to", "up", "us", "was",
+    "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you",
+    "your",
+  ]
 
   // MARK: - SQLite plumbing
 

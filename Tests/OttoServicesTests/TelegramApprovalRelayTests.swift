@@ -71,6 +71,42 @@ extension TelegramMediaDeliveryTests {
     _ = await permission.value
     await harness.shutdown()
   }
+
+  @Test("An automation's approval names the automation, and stays on the Mac when switched off")
+  func automationApprovalIsLabelledAndObeysTheSwitch() async throws {
+    let harness = try await TelegramQueueHarness.make(updates: #"{"ok":true,"result":[]}"#)
+    defer { harness.tearDown() }
+    let session = try await harness.sessionNode()
+    let routine = try harness.services.routines.save(
+      Routine(
+        name: "Nightly sync", instruction: "Summarise.",
+        trigger: .schedule(cron: nil, intervalSeconds: 3_600),
+        target: .spawnProvider(provider: "Claude Code")))
+    harness.services.office.setSession(session, path: OfficeStore.automationRunKey(routine.id))
+    let permission = Task {
+      try? await harness.services.supervisor.requestPermission(
+        agentID: session, toolName: "Bash", detail: "git push", timeout: .seconds(20))
+    }
+    // Off: whatever the origin, no approval prompt goes to Telegram (issue #124).
+    harness.connector.setApprovalsFromTelegram(false)
+    try await Task.sleep(for: .seconds(3))
+    #expect(!harness.api.sentMessages.contains { $0.contains("asks for approval:") })
+
+    harness.connector.setApprovalsFromTelegram(true)
+    try await waitUntil(timeout: .seconds(30), describe: harness.describe) {
+      harness.api.sentMessages.contains { $0.contains("asks for approval:") }
+    }
+    let offered = try #require(
+      harness.api.sentMessages.first { $0.contains("asks for approval:") })
+    #expect(offered.hasPrefix("Automation “Nightly sync” asks for approval:"))
+    #expect(offered.contains("Bash: git push"))
+    let pending = try #require(
+      await harness.services.supervisor.pendingPermission(agentID: session))
+    try await harness.services.supervisor.resolvePermission(
+      agentID: session, requestID: pending.requestID, nonce: pending.nonce, approved: false)
+    _ = await permission.value
+    await harness.shutdown()
+  }
 }
 
 @MainActor

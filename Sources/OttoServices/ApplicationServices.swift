@@ -107,6 +107,15 @@ public struct AgentAttentionItem: Identifiable, Sendable, Equatable {
   public var state: AgentLifecycleState
   public var reason: String
   public var createdAt: Date
+  /// Who is asking: `Automation “Daily digest”`, `@scout` or `Session “Fix the CSV import”`, so
+  /// an approval card always says which routine, bot or session it belongs to (issue #133).
+  public var source: String?
+
+  /// The reason with its source in front, for cards that show one line.
+  public var labelledReason: String {
+    guard let source, !source.isEmpty else { return reason }
+    return "\(source): \(reason)"
+  }
 }
 
 @MainActor
@@ -213,6 +222,12 @@ public final class ApplicationServices: ObservableObject {
   /// Told about findings worth an alert (new, or persisting long enough to repeat). The app
   /// shows them as macOS notifications.
   public var watchdogAlertHandler: (@MainActor ([AgentWatchdogFinding]) -> Void)?
+  /// Set by the app: posts a macOS notification for `notify.user` and returns whether it was
+  /// shown (false when the person turned Otto's notifications off or macOS blocks them). Nil
+  /// where there is no app to post from, such as tests and the command line.
+  public var userNotificationHandler: (@MainActor (UserNotificationRequest) async -> Bool)?
+  /// Caps how often one sender may use `notify.user`.
+  var notifyLimiter = NotifyRateLimiter()
   var agentWatchdog = AgentWatchdog()
   var watchdogTask: Task<Void, Never>?
   /// True between the system's will-sleep and did-wake notifications; automatic retries wait.
@@ -319,6 +334,10 @@ public final class ApplicationServices: ObservableObject {
   public lazy var telegram = TelegramConnector(services: self)
   public lazy var smtp = SMTPConnector(workspacePath: defaultWorkspacePath)
   public lazy var connectorAccess = ConnectorAccessStore(workspacePath: defaultWorkspacePath)
+  public lazy var proactiveSuggestions = ProactiveSuggestionStore(workspacePath: defaultWorkspacePath)
+  public lazy var proactiveWatchers = ProactiveWatcherStore(workspacePath: defaultWorkspacePath)
+  /// The live Proactive Engine; see `proactive`.
+  var proactiveRuntimeStorage: ProactiveRuntime?
   lazy var privatePhone = PrivatePhoneConnection()
   public lazy var websiteAccounts = WebsiteAccountService(
     workspacePath: workspacePath,
@@ -574,7 +593,17 @@ public final class ApplicationServices: ObservableObject {
         }
         return ApplicationServices.routineFailureDetail(snapshot)
       },
-      retryGate: { [weak self] _ in self?.systemIsSleeping == false }
+      retryGate: { [weak self] _ in self?.systemIsSleeping == false },
+      permissionWaitProbe: { [weak self] nodeID in
+        guard let pending = await self?.supervisor.pendingPermission(agentID: nodeID) else {
+          return nil
+        }
+        return RoutinePermissionWait(reason: pending.reason, since: pending.requestedAt)
+      },
+      stallHandler: { [weak self] _, nodeID, _ in
+        // Stopping denies what it was waiting on, so nothing it asked for happens later.
+        try? await self?.stop(agentID: nodeID)
+      }
     )
     self.appConnectionsForwarding = self.appConnections.objectWillChange.sink { [weak self] _ in
       self?.objectWillChange.send()
@@ -704,7 +733,9 @@ public final class ApplicationServices: ObservableObject {
       await migrateLegacyBotNotesToBrain()
       try await registerRoutineTools()
       try await registerBriefTools()
+      try await registerNotifyTools()
       try await registerHomeCardTools()
+      try await registerProactiveTools()
       try await registerHomeReviewTools()
       try await registerTicketTools()
       try await registerStandardsTools()
@@ -911,9 +942,10 @@ public final class ApplicationServices: ObservableObject {
           }
       }
       let skills = await self?.skillPromptLines(forNode: nodeID) ?? []
+      let ecosystem = await self?.connectedEcosystemLines() ?? []
       let bootstrap = await builder.build(
         personal: personal, operating: operating, permissionSummary: summary,
-        peerAgents: peers, skills: skills)
+        peerAgents: peers, skills: skills, connectedEcosystem: ecosystem)
       let profile = await MainActor.run { () -> (UUID, Int, String)? in
         guard
           let definition = store.snapshot.canvases.lazy
@@ -1113,6 +1145,7 @@ public final class ApplicationServices: ObservableObject {
     telegram.stop()
     routineEngine.stop()
     stopAgentWatchdog()
+    stopProactiveBackground()
     routineObservation?.cancel()
     routineObservation = nil
     stopHookDaemon(markOffline: true)
@@ -3830,11 +3863,12 @@ public final class ApplicationServices: ObservableObject {
     // A user can submit immediately after launch while disk restoration is still scanning.
     // Never replace a genuinely live snapshot with the dormant restored projection.
     if (try? await supervisor.snapshot(agentID: node.id)) != nil { return }
-    let transcript = history.turns.map {
-      AgentTranscriptEntry(role: $0.role, text: $0.text, createdAt: node.createdAt)
+    let transcript = ProviderSessionStore.cappingRestoredSteps(history.turns).map {
+      AgentTranscriptEntry(
+        role: $0.role, kind: $0.kind, text: $0.text, detail: $0.detail, createdAt: node.createdAt)
     }
     let lastPrompt = history.turns.last(where: { $0.role == .user })?.text
-    let result = history.turns.last(where: { $0.role == .assistant })?.text
+    let result = history.turns.last(where: { $0.role == .assistant && $0.kind == .text })?.text
     let state: AgentLifecycleState
     switch node.status {
     case .done: state = .done
@@ -3885,9 +3919,11 @@ public final class ApplicationServices: ObservableObject {
     state: AgentLifecycleState,
     reason: String
   ) {
+    let source = approvalSourceLabel(for: nodeID)
     if let index = attentionItems.firstIndex(where: { $0.nodeID == nodeID }) {
       attentionItems[index].state = state
       attentionItems[index].reason = reason
+      attentionItems[index].source = source
     } else {
       attentionItems.append(
         AgentAttentionItem(
@@ -3895,9 +3931,52 @@ public final class ApplicationServices: ObservableObject {
           canvasID: canvasID,
           state: state,
           reason: reason,
-          createdAt: .now
+          createdAt: .now,
+          source: source
         ))
     }
+  }
+
+  /// Names whoever an agent is working for, for approval cards and approval prompts sent to
+  /// chat channels: the automation whose run it is, the bot it is, or the session's work.
+  public func approvalSourceLabel(for nodeID: UUID) -> String {
+    let routineID =
+      routineEngine?.routineID(forAgent: nodeID)
+      ?? office.binding(of: nodeID).flatMap { key -> UUID? in
+        let prefix = "automation-run:"
+        guard key.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(key.dropFirst(prefix.count)))
+      }
+    if let routineID, let routine = routines.routine(id: routineID) {
+      return "Automation “\(Self.sourceExcerpt(routine.name))”"
+    }
+    if let bot = botRoster().first(where: { $0.nodeID == nodeID }) {
+      return "@\(bot.profile.handle)"
+    }
+    let node = store.snapshot.canvases.lazy.flatMap(\.nodes).first { $0.id == nodeID }
+    let title = [fleetStore.snapshot(for: nodeID)?.lastPrompt, node?.workTitle, node?.displayName]
+      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first { !$0.isEmpty }
+    guard let title else { return "A session on your Mac" }
+    return "Session “\(Self.sourceExcerpt(title))”"
+  }
+
+  /// Groups approvals by who asks: every run of one automation shares a key, so a broken
+  /// automation is throttled as one source however many agents it starts.
+  public func approvalSourceKey(for nodeID: UUID) -> String {
+    if let routineID = routineEngine?.routineID(forAgent: nodeID) {
+      return "routine:\(routineID.uuidString)"
+    }
+    if let key = office.binding(of: nodeID), key.hasPrefix("automation-run:") {
+      return "routine:\(key.dropFirst("automation-run:".count))"
+    }
+    return "node:\(nodeID.uuidString)"
+  }
+
+  nonisolated static func sourceExcerpt(_ text: String) -> String {
+    let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+      .trimmingCharacters(in: .whitespaces)
+    return flat.count > 60 ? String(flat.prefix(60)) + "…" : flat
   }
 
   private func scheduleWorkTitle(

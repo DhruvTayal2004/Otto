@@ -446,6 +446,51 @@ public actor TelegramBotTransport {
     }
   }
 
+  /// Uploads a validated local file with Telegram's sendPhoto, sendVideo or sendDocument.
+  /// The caption is cut to Telegram's 1,024-character limit. Errors never carry the URL, which
+  /// holds the token.
+  @discardableResult
+  public func sendMedia(
+    _ media: TelegramOutgoingMedia, caption: String? = nil, to chatID: Int64
+  ) async throws -> Int64 {
+    let data: Data
+    do {
+      data = try Data(contentsOf: media.url, options: .mappedIfSafe)
+    } catch {
+      throw TelegramOutgoingMedia.ValidationError.unreadable
+    }
+    guard !data.isEmpty, data.count <= media.kind.maxBytes else {
+      throw TelegramOutgoingMedia.ValidationError.tooLarge(
+        limitMB: media.kind.maxBytes / (1_024 * 1_024))
+    }
+    var fields: [(String, String)] = [("chat_id", String(chatID))]
+    if let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
+      fields.append(("caption", String(caption.prefix(1_024))))
+    }
+    let boundary = "otto-\(UUID().uuidString)"
+    let url = URL(string: "https://api.telegram.org/bot\(token)/\(media.kind.method)")!
+    var request = URLRequest(url: url, timeoutInterval: 120)
+    request.httpMethod = "POST"
+    request.setValue(
+      "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+    request.httpBody = TelegramOutgoingMedia.multipartBody(
+      boundary: boundary, fields: fields, fileField: media.kind.field,
+      fileName: media.fileName, mimeType: media.mimeType, fileData: data)
+    do {
+      let (body, response) = try await session.data(for: request, delegate: redirects)
+      guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+        body.count < 4_000_000,
+        let envelope = try? JSONDecoder().decode(Envelope<Receipt>.self, from: body),
+        envelope.ok, let receipt = envelope.result
+      else { throw TelegramConnectionError.unavailable }
+      return receipt.messageID
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw TelegramConnectionError.unavailable
+    }
+  }
+
   /// Sends `message` as is, split into Telegram-sized pieces at paragraph or line breaks.
   public func send(_ message: String, to chatID: Int64) async throws {
     for part in ChatChannelReplyFormatter.chunks(message) where !part.isEmpty {
@@ -492,6 +537,8 @@ public final class TelegramConnector: ObservableObject {
   private var groupPairingExpiry: Date?
   private let credentialKey: String
   private var pendingApprovals: [String: PendingApproval] = [:]
+  /// Holds back repeated or runaway approval prompts from one source (issue #117).
+  private var approvalThrottle = ApprovalRelayThrottle()
   /// Work for one message that outlives its poll, such as following a run or transcribing a
   /// voice note. Cancelled on stop, disconnect and before a new token connects.
   private var messageTasks: [UUID: Task<Void, Never>] = [:]
@@ -546,6 +593,9 @@ public final class TelegramConnector: ObservableObject {
     let messageID: Int64
     let text: String
     let expires: Date
+    /// Who asked, as `routine:<id>` or `node:<id>`, and the request text, for the throttle.
+    let sourceKey: String
+    let reason: String
   }
 
   static let pollingInterrupted = "Telegram polling interrupted. Retrying connection."
@@ -654,7 +704,10 @@ public final class TelegramConnector: ObservableObject {
   public func setApprovalsFromTelegram(_ enabled: Bool) {
     approvalsFromTelegram = enabled
     defaults.set(enabled, forKey: "\(prefix).approvals")
-    if !enabled { pendingApprovals = [:] }
+    if !enabled {
+      pendingApprovals = [:]
+      approvalThrottle.reset()
+    }
     startApprovalsWatch()
   }
 
@@ -730,6 +783,7 @@ public final class TelegramConnector: ObservableObject {
       defaults.removeObject(forKey: "\(prefix).approvals")
       approvalsFromTelegram = false
       pendingApprovals = [:]
+      approvalThrottle.reset()
       approvedChatID = nil
       approvedGroupID = nil
       approvedGroupSenderID = nil
@@ -892,6 +946,7 @@ public final class TelegramConnector: ObservableObject {
   private func relaySessionApprovals(
     services: ApplicationServices, client: TelegramBotTransport, chat: Int64
   ) async {
+    await pruneAnsweredApprovals(services: services)
     let botNodes = Set(services.botRoster().compactMap(\.nodeID))
     let open = Set(pendingApprovals.values.map { "\($0.agentID.uuidString):\($0.requestID)" })
     for item in services.attentionItems
@@ -900,20 +955,21 @@ public final class TelegramConnector: ObservableObject {
         Self.isAnswerableOnTelegram(pending),
         !open.contains("\(item.nodeID.uuidString):\(pending.requestID)")
       else { continue }
-      let label = Self.sessionApprovalLabel(
-        snapshot: services.fleetStore.snapshot(for: item.nodeID))
       await offerApproval(
-        pending, agentID: item.nodeID, label: label, client: client, chat: chat)
+        pending, agentID: item.nodeID, label: services.approvalSourceLabel(for: item.nodeID),
+        sourceKey: services.approvalSourceKey(for: item.nodeID), client: client, chat: chat)
     }
   }
 
-  /// Names a relayed approval for the chat: what the session was asked to do, or a plain
-  /// fallback when the run has no prompt yet.
-  private nonisolated static func sessionApprovalLabel(snapshot: AgentRuntimeSnapshot?) -> String {
-    guard let prompt = snapshot?.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !prompt.isEmpty
-    else { return "A session on your Mac" }
-    return "Your Mac session “\(excerpt(prompt))”"
+  /// Forgets offers whose request was answered on the Mac, expired or moved on, so a later
+  /// identical request is offered again instead of being taken for a duplicate.
+  private func pruneAnsweredApprovals(services: ApplicationServices) async {
+    for (token, offer) in pendingApprovals {
+      let current = await services.supervisor.pendingPermission(agentID: offer.agentID)
+      if current?.requestID != offer.requestID || offer.expires <= .now {
+        pendingApprovals[token] = nil
+      }
+    }
   }
 
   private func handle(_ message: TelegramIncomingMessage, client: TelegramBotTransport) async {
@@ -1198,7 +1254,8 @@ public final class TelegramConnector: ObservableObject {
         if pending.requestID != offeredRequestID {
           offeredRequestID = pending.requestID
           await offerApproval(
-            pending, agentID: agentID, label: "@\(bot.handle)", client: client, chat: chat)
+            pending, agentID: agentID, label: "@\(bot.handle)",
+            sourceKey: "node:\(agentID.uuidString)", client: client, chat: chat)
         }
         // A person on their phone may take a while to answer.
         deadline = max(deadline, Date.now.addingTimeInterval(600))
@@ -1210,12 +1267,19 @@ public final class TelegramConnector: ObservableObject {
         return .settled
       }
       if [.done, .idle, .failed, .interrupted, .stopped].contains(snapshot.state) {
-        let answer = (newAnswer ?? snapshot.result).map(ChatChannelReplyFormatter.plainText)
-        var reply =
-          answer?.isEmpty == false
-          ? answer! : "Bot finished. Open Otto on your Mac to review the result."
-        if let late { reply = Self.lateAnswerPrefix(for: late.request) + "\n\n" + reply }
-        try? await client.send(reply, to: chat)
+        // Images and videos the answer shows from this Mac go as real attachments, not as
+        // paths the phone cannot open (issue #118).
+        let extracted = (newAnswer ?? snapshot.result).map(TelegramOutgoingMedia.extractLocalMedia)
+        let answer = extracted.map { ChatChannelReplyFormatter.plainText($0.text) }
+        let media = extracted?.paths ?? []
+        if answer?.isEmpty == false || media.isEmpty || late != nil {
+          var reply =
+            answer?.isEmpty == false
+            ? answer! : "Bot finished. Open Otto on your Mac to review the result."
+          if let late { reply = Self.lateAnswerPrefix(for: late.request) + "\n\n" + reply }
+          try? await client.send(reply, to: chat)
+        }
+        await sendAttachments(media, client: client, chat: chat)
         return .settled
       }
     }
@@ -1229,17 +1293,109 @@ public final class TelegramConnector: ObservableObject {
     return .stillRunning(runID: runID == previousRunID ? nil : runID)
   }
 
+  /// At most this many attachments go with one reply or notification.
+  static let maxAttachmentsPerMessage = 10
+
+  /// Uploads local files to the chat, telling the chat in one line about any that could not go.
+  /// Returns how many were sent.
+  @discardableResult
+  func sendAttachments(
+    _ paths: [String], caption: String? = nil, client: TelegramBotTransport, chat: Int64
+  ) async -> Int {
+    var sent = 0
+    var problems: [String] = []
+    for (index, path) in paths.prefix(Self.maxAttachmentsPerMessage).enumerated() {
+      let name = (path as NSString).lastPathComponent
+      do {
+        let media = try TelegramOutgoingMedia.validate(path: path)
+        try await client.sendMedia(media, caption: index == 0 ? caption : nil, to: chat)
+        sent += 1
+      } catch let error as TelegramOutgoingMedia.ValidationError {
+        problems.append("\(name): \(error.localizedDescription)")
+      } catch {
+        problems.append("\(name): Telegram didn’t accept the upload.")
+      }
+    }
+    if paths.count > Self.maxAttachmentsPerMessage {
+      problems.append(
+        "\(paths.count - Self.maxAttachmentsPerMessage) more files are in Otto on your Mac.")
+    }
+    if !problems.isEmpty {
+      try? await client.send(
+        "Couldn’t attach everything:\n" + problems.map { "• \($0)" }.joined(separator: "\n"),
+        to: chat)
+    }
+    return sent
+  }
+
+  /// Whether a proactive notification can reach the person on Telegram right now.
+  public var canNotify: Bool { transport != nil && approvedChatID != nil }
+
+  /// Why `canNotify` is false, in words for a tool result.
+  public var notifyUnavailableReason: String? {
+    if transport == nil { return "Telegram is not connected." }
+    if approvedChatID == nil { return "Telegram is connected but no private chat is paired." }
+    return nil
+  }
+
+  /// Sends a proactive notification (`notify.user`) to the paired private chat, with an
+  /// optional attachment. Throws when Telegram is not connected and paired, the attachment is
+  /// invalid, or Telegram refuses the message.
+  public func notify(_ text: String, mediaPath: String? = nil) async throws {
+    guard let client = transport, let chat = approvedChatID else {
+      throw TelegramConnectionError.notReady
+    }
+    let media = try mediaPath.map { try TelegramOutgoingMedia.validate(path: $0) }
+    try await client.send(text, to: chat)
+    if let media { try await client.sendMedia(media, to: chat) }
+  }
+
+  /// A plain, secret-free line for the agent bootstrap's connected ecosystem.
+  public var ecosystemSummary: String {
+    guard let username else {
+      return approvedChatID == nil
+        ? "Telegram — not configured" : "Telegram — paired but not connected right now"
+    }
+    var parts = ["connected as @\(username)"]
+    parts.append(approvedChatID == nil ? "no private chat paired yet" : "paired to a private chat")
+    if approvedGroupID != nil { parts.append("one approved group") }
+    let bots = allowedBots.map { "@\($0.handle)" }
+    parts.append(bots.isEmpty ? "no bots allowed" : "bots allowed: \(bots.joined(separator: ", "))")
+    parts.append(
+      approvalsFromTelegram
+        ? "tool approvals can be answered there" : "tool approvals stay on the Mac")
+    return "Telegram — " + parts.joined(separator: "; ")
+  }
+
   private nonisolated static func excerpt(_ text: String) -> String {
     let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
       .trimmingCharacters(in: .whitespaces)
     return flat.count > 60 ? String(flat.prefix(60)) + "…" : flat
   }
 
+  /// Sends one Approve/Deny prompt naming who asks. Every path that offers an approval comes
+  /// through here, so the workspace's "approvals on Telegram" switch is enforced in one place:
+  /// when it is off, no approval prompt reaches Telegram whatever its origin (issue #124).
   private func offerApproval(
-    _ pending: AgentPendingPermission, agentID: UUID, label: String,
+    _ pending: AgentPendingPermission, agentID: UUID, label: String, sourceKey: String,
     client: TelegramBotTransport, chat: Int64
   ) async {
+    guard approvalsFromTelegram else { return }
     pendingApprovals = pendingApprovals.filter { $0.value.expires > .now }
+    let openReasons = pendingApprovals.values.filter { $0.sourceKey == sourceKey }.map(\.reason)
+    switch approvalThrottle.decide(
+      sourceKey: sourceKey, reason: pending.reason, openReasons: openReasons)
+    {
+    case .send:
+      break
+    case .duplicate, .throttled(notify: false):
+      return
+    case .throttled(notify: true):
+      try? await client.send(
+        "\(label) keeps asking for approval. Its further requests wait in Otto on your Mac "
+          + "for a while, so this chat isn’t flooded.", to: chat)
+      return
+    }
     let token = TelegramApprovalAnswer.makeToken()
     let text = "\(label) asks for approval:\n\n\(pending.reason)"
     guard
@@ -1249,7 +1405,8 @@ public final class TelegramConnector: ObservableObject {
     else { return }
     pendingApprovals[token] = PendingApproval(
       agentID: agentID, requestID: pending.requestID, nonce: pending.nonce, chat: chat,
-      messageID: messageID, text: text, expires: Date.now.addingTimeInterval(3_600))
+      messageID: messageID, text: text, expires: Date.now.addingTimeInterval(3_600),
+      sourceKey: sourceKey, reason: pending.reason)
   }
 
   /// An Approve or Deny tap. Telegram content is untrusted: the tap counts only from the paired

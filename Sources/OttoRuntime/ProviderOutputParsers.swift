@@ -668,7 +668,11 @@ public struct ClaudeOutputParser: Sendable {
       }
       return events
     case "user":
-      return []
+      // A tool's answer comes back as a user record. One marked as an error leaves a short
+      // marker on that step; the conversation decides whether the run recovered from it.
+      // Sub-agent records belong to the child's own run, not this one.
+      if let parent = object["parent_tool_use_id"] as? String, !parent.isEmpty { return [] }
+      return Self.failedSteps(in: object).map { .diagnostic($0) }
     case "result":
       if object["is_error"] as? Bool == true || object["subtype"] as? String == "error" {
         let message = object["result"] as? String ?? "Claude Code run failed"
@@ -708,6 +712,38 @@ public struct ClaudeOutputParser: Sendable {
       return events
     default:
       return []
+    }
+  }
+
+  /// The marker a failed step leaves in the transcript, one per failed tool answer.
+  public static let failedStepPrefix = "Step failed: "
+  /// The reason recorded for a command that exited 1 and printed nothing, which is how `grep`
+  /// and `test -e` say "no match": a routine probe rather than a failure.
+  public static let silentExitReason = "Exit code 1 (no output)"
+
+  /// The failed tool answers inside one Claude `user` record, each as a short marker line.
+  public static func failedSteps(in object: [String: Any]) -> [String] {
+    guard let message = object["message"] as? [String: Any],
+      let content = message["content"] as? [[String: Any]]
+    else { return [] }
+    return content.compactMap { item -> String? in
+      guard item["type"] as? String == "tool_result", item["is_error"] as? Bool == true
+      else { return nil }
+      var reason = ""
+      if let text = item["content"] as? String {
+        reason = text
+      } else if let blocks = item["content"] as? [[String: Any]] {
+        reason = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+      }
+      reason = reason.replacingOccurrences(of: "<tool_use_error>", with: "")
+        .replacingOccurrences(of: "</tool_use_error>", with: "")
+      let lines = reason.split(whereSeparator: \.isNewline)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+      guard let first = lines.first else { return failedStepPrefix + "no reason given" }
+      let bare = first.lowercased().replacingOccurrences(of: "error: ", with: "")
+      if bare == "exit code 1", lines.count == 1 { return failedStepPrefix + silentExitReason }
+      return failedStepPrefix + String(first.prefix(160))
     }
   }
 

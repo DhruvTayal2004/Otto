@@ -25,6 +25,8 @@ private struct Options {
   var model = "gpt-5.6"
   var effort: String?
   var resumeID: String?
+  var permission = HarnessPermissionMode.workspaceWrite
+  var workingDirectory = FileManager.default.currentDirectoryPath
 
   init(arguments: [String]) throws {
     var index = 0
@@ -37,6 +39,14 @@ private struct Options {
       case "--backend": backend = try Self.value(after: &index, in: arguments)
       case "--model": model = try Self.value(after: &index, in: arguments)
       case "--effort": effort = try Self.value(after: &index, in: arguments)
+      case "--permission":
+        let raw = try Self.value(after: &index, in: arguments)
+        guard let mode = HarnessPermissionMode(rawValue: raw) else {
+          throw DirectRuntimeError.invalidArguments("Unknown permission mode: \(raw)")
+        }
+        permission = mode
+      case "--working-directory":
+        workingDirectory = try Self.value(after: &index, in: arguments)
       // Keep the old spelling so sessions created by the 0.1.22 direct runtime migrate cleanly.
       case "--session-id", "--previous-response-id":
         resumeID = try Self.value(after: &index, in: arguments)
@@ -123,10 +133,31 @@ private enum OttoOpenAIAgent {
         while readLine() != nil {}
         return
       }
-      try await run(options)
+      let turn = Task { try await run(options) }
+      let signals = cancelOnTermination(turn)
+      defer { signals.forEach { $0.cancel() } }
+      try await turn.value
     } catch {
       emit(["type": "turn.failed", "message": error.localizedDescription])
       Foundation.exit(1)
+    }
+  }
+
+  /// Otto stops a turn by signalling the process. Cancelling the turn lets the runner save a
+  /// checkpoint of the tool work already done before the process exits.
+  private static func cancelOnTermination(_ turn: Task<Void, any Error>)
+    -> [any DispatchSourceSignal]
+  {
+    [SIGTERM, SIGINT].map { number in
+      signal(number, SIG_IGN)
+      let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+      source.setEventHandler {
+        turn.cancel()
+        // Give the checkpoint a moment to reach disk, then exit as the signal intended.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Foundation.exit(128 + number) }
+      }
+      source.resume()
+      return source
     }
   }
 
@@ -149,18 +180,34 @@ private enum OttoOpenAIAgent {
       HarnessTool(name: $0.name, description: $0.description, inputSchema: $0.inputSchema)
     }
     let backend = try modelBackend(id: options.backend, apiKey: apiKey)
-    let nameMap = HarnessToolNaming.safeNames(rawTools)
-    let definitionByName = Dictionary(uniqueKeysWithValues: rawTools.map { ($0.name, $0) })
-    // Sorted so every turn offers the tools in the same order and the prompt start stays reusable.
-    let tools = nameMap.compactMap { exposedName, actualName -> HarnessTool? in
+    let localTools = HarnessLocalTools(
+      workingDirectory: URL(fileURLWithPath: options.workingDirectory, isDirectory: true),
+      permissionMode: options.permission)
+    // Built-in and catalog tools are named first so they keep their exact names; an Otto tool
+    // that happens to share one is exposed with a suffix instead of shadowing it.
+    let fixedTools = HarnessLocalTools.definitions + HarnessToolCatalog.metaTools
+    let fixedNames = Set(fixedTools.map(\.name))
+    let nameMap = HarnessToolNaming.safeNames(fixedTools + rawTools)
+      .filter { !fixedNames.contains($0.key) }
+    let definitionByName = Dictionary(
+      rawTools.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    let ottoTools = nameMap.compactMap { exposedName, actualName -> HarnessTool? in
       guard let definition = definitionByName[actualName] else { return nil }
       return HarnessTool(
         name: exposedName,
         description: definition.description,
         inputSchema: definition.inputSchema)
     }
-    .sorted { $0.name < $1.name }
-    let executor = client.map { ControlToolExecutor(client: $0, actualNames: nameMap) }
+    // Only the core Otto tools travel with every request; the rest are listed in the system
+    // prompt and loaded on demand. Sorted so the prompt start stays reusable across turns.
+    let catalog = HarnessToolCatalog(fixed: fixedTools, tools: ottoTools, actualNames: nameMap)
+    let tools = await catalog.activeTools()
+    let executor = HarnessCompositeExecutor(
+      local: localTools,
+      catalog: catalog,
+      remote: client.map { ControlToolExecutor(client: $0, actualNames: nameMap) },
+      actualNames: nameMap)
+    let attachments = HarnessImages.extract(from: options.prompt)
     let isOttoSession = options.resumeID.map(HarnessSession.isOttoID) == true
     // Only the retired OpenAI-only helper emitted raw Responses API ids. Such an id is opaque to
     // every other provider, so switching model vendor must begin from Otto's canonical history.
@@ -178,10 +225,15 @@ private enum OttoOpenAIAgent {
       providerID: backend.providerID,
       modelID: options.model,
       reasoningEffort: options.effort,
-      systemInstructions: options.system,
-      prompt: options.prompt,
+      systemInstructions: [
+        options.system, localToolGuidance(options), catalogGuidance(catalog.catalogText),
+      ]
+      .filter { !$0.isEmpty }.joined(separator: "\n\n"),
+      prompt: attachments.prompt,
+      images: attachments.images,
       tools: tools,
-      contextWindow: contextWindow.tokens)
+      contextWindow: contextWindow.tokens,
+      toolSet: catalog)
     let runner = HarnessRunner(sessionStore: HarnessSessionStore())
     let result = try await runner.run(
       request,
@@ -192,13 +244,8 @@ private enum OttoOpenAIAgent {
         case .sessionStarted(let sessionID):
           emit(["type": "thread.started", "thread_id": sessionID])
           emit(["type": "turn.started"])
-        case .toolStarted(let name):
-          emit([
-            "type": "item.completed",
-            "item": [
-              "type": "mcp_tool_call", "server": "otto", "tool": nameMap[name] ?? name,
-            ],
-          ])
+        case .toolStarted(let name, let arguments):
+          emit(["type": "item.completed", "item": toolItem(name, arguments, nameMap: nameMap)])
         case .compacted(let folded, let window):
           emit([
             "type": "item.completed",
@@ -212,6 +259,35 @@ private enum OttoOpenAIAgent {
         case .contextOverflow(let promptTokens):
           windowResolver.learnOverflow(
             providerID: backend.providerID, modelID: options.model, promptTokens: promptTokens)
+        case .retryingRequest(let attempt):
+          emit([
+            "type": "item.completed",
+            "item": [
+              "type": "reasoning",
+              "text": "The connection to the model dropped. Trying again (\(attempt)).",
+            ],
+          ])
+        case .textDelta(let delta):
+          emit(["type": "agent_message.delta", "delta": delta])
+        case .streamedTextDiscarded:
+          emit(["type": "agent_message.reset"])
+        case .forcedSynthesis:
+          emit([
+            "type": "item.completed",
+            "item": [
+              "type": "reasoning",
+              "text":
+                "Reached this turn's tool-round limit. Writing the answer from what was found.",
+            ],
+          ])
+        case .continuingTruncatedReply(let attempt):
+          emit([
+            "type": "item.completed",
+            "item": [
+              "type": "reasoning",
+              "text": "The reply hit the model's output limit. Continuing it (\(attempt)).",
+            ],
+          ])
         }
       })
     emit(["type": "item.completed", "item": ["type": "agent_message", "text": result.text]])
@@ -222,6 +298,60 @@ private enum OttoOpenAIAgent {
       ]
     }
     emit(completed)
+  }
+
+  /// How a tool call appears in Otto's activity log. Local commands and file changes use the
+  /// same item types Codex does, so the chat shows them as Shell and Edit steps.
+  private static func toolItem(_ name: String, _ arguments: JSONValue, nameMap: [String: String])
+    -> [String: Any]
+  {
+    let path = arguments["path"]?.stringValue ?? ""
+    switch name {
+    case HarnessLocalTools.execCommand:
+      return ["type": "command_execution", "command": arguments["command"]?.stringValue ?? ""]
+    case HarnessLocalTools.editFile, HarnessLocalTools.writeFile:
+      return ["type": "file_change", "path": path]
+    case HarnessLocalTools.readFile, HarnessLocalTools.glob, HarnessLocalTools.grep:
+      let subject = name == HarnessLocalTools.readFile ? path : arguments["pattern"]?.stringValue
+      return [
+        "type": "mcp_tool_call", "server": "local",
+        "tool": [name, subject].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " "),
+      ]
+    default:
+      return ["type": "mcp_tool_call", "server": "otto", "tool": nameMap[name] ?? name]
+    }
+  }
+
+  private static func catalogGuidance(_ catalog: String) -> String {
+    guard !catalog.isEmpty else { return "" }
+    return """
+      More Otto tools are available but not loaded, to keep requests small. To use one, call \
+      load_otto_tools with its name (or search_otto_tools with a few words), then call it; calling \
+      a listed tool directly also works. Catalog:
+      \(catalog)
+      """
+  }
+
+  private static func localToolGuidance(_ options: Options) -> String {
+    let access: String
+    switch options.permission {
+    case .readOnly:
+      access =
+        "This agent is read-only: read_file, glob and grep work; edit_file, write_file and exec_command are blocked."
+    case .workspaceWrite:
+      access =
+        "edit_file and write_file may only change files inside the working directory; exec_command is allowed."
+    case .unrestricted:
+      access = "All six local tools are allowed."
+    }
+    return """
+      Local tools: read_file, edit_file, write_file, glob, grep and exec_command run silently \
+      on this Mac, with relative paths resolved against \(options.workingDirectory). \(access) \
+      Use them for reading and editing files, searching, and short commands (builds, tests, git). \
+      Reserve Otto's terminal.run for long-running background processes such as dev servers, or \
+      for commands the person must interact with; never use terminal.run just to read a file or \
+      run a quick command. Read a file before editing it.
+      """
   }
 
   private static func modelBackend(id: String, apiKey: String) throws -> any HarnessModelBackend {

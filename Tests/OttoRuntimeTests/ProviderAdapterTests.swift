@@ -81,6 +81,8 @@ struct ProviderAdapterTests {
         #expect(system.contains("<!-- otto:details -->"))
         #expect(system.contains("otto-email"))
         #expect(system.contains("otto-inbox"))
+        #expect(system.contains("otto-card"))
+        #expect(system.contains("no otto-card or other otto-* blocks"))
         #expect(system.contains("Simple facts and confirmations"))
         #expect(
           spec.arguments[spec.arguments.firstIndex(of: "--prompt-base64")! + 1]
@@ -92,6 +94,62 @@ struct ProviderAdapterTests {
         #expect(spec.environment["OTTO_MODEL_API_KEY"] == "test-\(selection.backend)-key")
       }
     }
+  }
+
+  @Test("Otto Harness launches pass the permission mode and working directory to its local tools")
+  func ottoHarnessPermissionAndWorkingDirectory() async throws {
+    let stub = try stubProvider(named: "otto-openai-agent", version: "1.0.0")
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let adapter = OpenAIDirectAdapter(
+      executablePath: stub.path, credentialProvider: { _ in "test-key" })
+    for mode in AgentPermissionMode.allCases {
+      let spec = try await adapter.buildLaunchSpec(
+        AgentLaunchRequest(
+          workspacePath: "/tmp/project", prompt: "hi", model: "openai/gpt-5.6",
+          permissionMode: mode))
+      let permission = try #require(spec.arguments.firstIndex(of: "--permission"))
+      #expect(spec.arguments[permission + 1] == mode.rawValue)
+      let directory = try #require(spec.arguments.firstIndex(of: "--working-directory"))
+      #expect(spec.arguments[directory + 1] == "/tmp/project")
+    }
+    let idle = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(workspacePath: "/tmp/project", prompt: nil, model: "openai/gpt-5.6"))
+    #expect(!idle.arguments.contains("--permission"))
+  }
+
+  @Test("Otto Harness streams text live, clears pre-tool narration and posts the answer once")
+  func ottoHarnessStreamsLiveText() {
+    let lines = [
+      #"{"type":"thread.started","thread_id":"otto_x"}"#,
+      #"{"type":"turn.started"}"#,
+      #"{"type":"agent_message.delta","delta":"Let me "}"#,
+      #"{"type":"agent_message.delta","delta":"check."}"#,
+    ]
+    func live(_ lines: [String]) -> String? {
+      ProviderConversationProjection.liveText(
+        from: lines.joined(separator: "\n"), provider: .openAI)
+    }
+    #expect(live(lines) == "Let me check.")
+    let afterTools =
+      lines + [
+        #"{"type":"agent_message.reset"}"#,
+        #"{"type":"item.completed","item":{"type":"mcp_tool_call","server":"local","tool":"read_file a.txt"}}"#,
+        #"{"type":"agent_message.delta","delta":"The answer"}"#,
+      ]
+    #expect(live(afterTools) == "The answer")
+    let finished =
+      afterTools + [
+        #"{"type":"item.completed","item":{"type":"agent_message","text":"The answer"}}"#,
+        #"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}"#,
+      ]
+    #expect(live(finished) == "The answer")
+
+    var parser = CodexOutputParser()
+    let events = finished.flatMap { parser.ingest(line: $0) }
+    let messages = events.compactMap { event -> String? in
+      if case .assistantMessage(let text) = event { text } else { nil }
+    }
+    #expect(messages == ["The answer"])
   }
 
   @Test("A bot with no model uses the local server when no OpenAI key is stored")
@@ -1100,6 +1158,57 @@ struct ProviderAdapterTests {
       ).isEmpty)
   }
 
+  @Test("OpenCode 2 lists models without the flags it removed")
+  func openCodeVersion2ModelDiscovery() async throws {
+    // OpenCode 2 exits 1 on `models --verbose` and `models --refresh`; only the bare command
+    // answers. The stub fails the test's purpose loudly if a flagged form is ever tried first
+    // and trusted, because it prints nothing parseable for them.
+    let stub = try stubOpenCode(version: "2.4.3", rejectsModelFlags: true)
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let models = await OpenCodeAdapter(executablePath: stub.path).availableModels()
+    #expect(models.map(\.id) == ["anthropic/claude-fable-5-2", "google/gemini-4-neon"])
+  }
+
+  @Test("An OpenCode build that rejects --verbose still yields a catalog")
+  func openCodeModelDiscoveryFallsBackToPlainListing() async throws {
+    // The fallback is by behaviour as well as by version, so an unrecognised version string or a
+    // 1.x build without the flag does not leave the picker empty.
+    let stub = try stubOpenCode(version: "1.99.0", rejectsModelFlags: true)
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let models = await OpenCodeAdapter(executablePath: stub.path).availableModels()
+    #expect(models.map(\.id) == ["anthropic/claude-fable-5-2", "google/gemini-4-neon"])
+  }
+
+  @Test("OpenCode 2 takes the model by flag on run and by config in the terminal interface")
+  func openCodeVersion2ModelPlacement() async throws {
+    let stub = try stubOpenCode(version: "2.4.3", rejectsModelFlags: true)
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let adapter = OpenCodeAdapter(executablePath: stub.path)
+    let workspace = FileManager.default.temporaryDirectory.path
+
+    // Top-level `opencode --model` exits 1 on OpenCode 2, before the interface draws.
+    let interactive = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(
+        workspacePath: workspace, model: "google/gemini-4-neon", resumeSessionID: "ses_1"))
+    #expect(interactive.arguments == ["--session", "ses_1"])
+    let config = try #require(interactive.environment["OPENCODE_CONFIG_CONTENT"])
+    let object = try #require(
+      JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: Any])
+    #expect(object["model"] as? String == "google/gemini-4-neon")
+
+    let run = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(workspacePath: workspace, prompt: "Hi", model: "google/gemini-4-neon"))
+    #expect(run.arguments.starts(with: ["run", "--format", "json", "--model", "google/gemini-4-neon"]))
+    #expect(run.environment["OPENCODE_CONFIG_CONTENT"]?.contains("gemini") != true)
+
+    // OpenCode 1 keeps the flag it has always accepted.
+    let older = try stubOpenCode(version: "1.18.15", rejectsModelFlags: false)
+    defer { try? FileManager.default.removeItem(at: older.deletingLastPathComponent()) }
+    let olderInteractive = try await OpenCodeAdapter(executablePath: older.path).buildLaunchSpec(
+      AgentLaunchRequest(workspacePath: workspace, model: "google/gemini-4-neon"))
+    #expect(olderInteractive.arguments == ["--model", "google/gemini-4-neon"])
+  }
+
   @Test("OpenCode runs stream JSON events and carry Otto's config through the environment")
   func openCodeLaunchSpecification() async throws {
     let stub = try stubProvider(named: "opencode", version: "1.18.15")
@@ -1648,6 +1757,40 @@ struct ProviderAdapterTests {
       AgentLaunchRequest(
         workspacePath: stub.deletingLastPathComponent().path))
     #expect(interactive.environment["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == nil)
+  }
+
+  /// An `opencode` that answers `--version` and `models`, optionally refusing the flags
+  /// OpenCode 2 removed the way the real binary does: an error on stderr and exit 1.
+  private func stubOpenCode(version: String, rejectsModelFlags: Bool) throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appending(
+      path: "otto-opencode-stub-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let executable = directory.appending(path: "opencode")
+    let rejection =
+      rejectsModelFlags
+      ? """
+        for argument in "$@"; do
+          case "$argument" in
+            --verbose|--refresh)
+              echo "Unrecognized flag: $argument in command opencode models" >&2
+              exit 1 ;;
+          esac
+        done
+        """ : ""
+    let script = """
+      #!/bin/sh
+      if [ "$1" = "--version" ]; then echo "\(version)"; exit 0; fi
+      if [ "$1" = "models" ]; then
+      \(rejection)
+      printf 'anthropic/claude-fable-5-2\\ngoogle/gemini-4-neon\\n'
+      exit 0
+      fi
+      exit 1
+      """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    return executable
   }
 
   private func stubProvider(named name: String, version: String = "9.9.9") throws -> URL {

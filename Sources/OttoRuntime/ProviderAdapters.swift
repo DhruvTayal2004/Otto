@@ -208,6 +208,9 @@ public struct ClaudeCodeAdapter: AgentAdapter {
   static let ottoAlwaysAllowedTools = [
     "skill.list", "skill.read", "ticket.list", "ticket.get", "ticket.note", "ticket.complete",
     "ticket.block",
+    // Reaches only the person themselves, is rate-limited per sender and validates any
+    // attachment, so a read-only automation can still say it finished or needs them.
+    "notify.user",
   ]
 
   static let ottoWorkspaceGuidance = """
@@ -300,9 +303,18 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     the reply. Raw HTML in chat is not executable UI. Only create such UI when interaction materially \
     helps the task; ordinary diagrams and comparisons need no separate app or tool call.
 
+    When a reply reports real figures about how something is doing (a profile, page, campaign, \
+    sales, tracker, scores or lookups), lead with one answer card, then a short explanation or \
+    table. The card is a fenced otto-card block containing JSON with a title, 1 to 3 metrics \
+    (each a label, a value and an honest status of good, watch or bad) and an optional one-line \
+    summary. Example: {"title":"Your Instagram","metrics":[{"label":"Followers","value":"34.1K",\
+    "status":"good"},{"label":"Engagement","value":"1.4%","status":"bad"}],"summary":"Reach is \
+    up; engagement is below target."}. Use only the most important real numbers, never invent \
+    figures, and skip the card when you have none.
+
     A message relayed from a phone chat arrives with an Otto channel header such as \
     [Otto · via Telegram from …]. That chat shows plain text only, so for that reply follow the \
-    header's rules instead of the visual guidance above.
+    header's rules instead of the visual guidance above: no otto-card or other otto-* blocks.
 
     For a long-running build, test, server, or shell command that must survive while you do \
     other work or after your reply, use terminal.run so Otto owns and supervises the process. \
@@ -897,6 +909,11 @@ public struct OpenAIDirectAdapter: AgentAdapter {
       if let effort = request.effort { arguments += ["--effort", effort] }
       if let sessionID = request.resumeSessionID {
         arguments += ["--session-id", sessionID]
+      }
+      // The harness's built-in file and command tools enforce the same permission mode.
+      arguments += ["--permission", request.permissionMode.rawValue]
+      if !request.workspacePath.isEmpty {
+        arguments += ["--working-directory", request.workspacePath]
       }
     } else {
       arguments.append("--idle")
@@ -1584,7 +1601,7 @@ public struct OpenCodeAdapter: AgentAdapter {
   static let modelCacheMaxAge: TimeInterval = 60 * 60
 
   public func discoverModels(environment: [String: String] = [:]) async -> [AgentModel]? {
-    guard case .installed(let path, _) = await detectInstallation() else { return nil }
+    guard case .installed(let path, let version) = await detectInstallation() else { return nil }
     let strip =
       environment.isEmpty
       ? [] : ProviderAccountIsolation.descriptor(for: .openCode).credentialEnvironmentVariables
@@ -1594,19 +1611,37 @@ public struct OpenCodeAdapter: AgentAdapter {
           executable: path, arguments: arguments, environment: environment,
           inheritedEnvironmentPrefixesToRemove: strip)
       else { return nil }
-      // --verbose carries names and release dates; plain ids are the fallback for older builds.
+      // --verbose carries names and release dates; plain ids are the fallback for builds
+      // without it. Requiring a slash also drops any usage or error text a build prints.
       let verbose = Self.parseVerboseModels(output)
       let models =
         verbose.isEmpty ? Self.parseModels(output).filter { $0.id.contains("/") } : verbose
       return models.isEmpty ? nil : models
     }
-    // Offline, --refresh fails; the existing cache is still better than no catalog.
-    if modelCacheIsStale(environment: environment),
-      let refreshed = await list(["models", "--verbose", "--refresh"])
-    {
-      return refreshed
+    // OpenCode 2 removed --verbose and --refresh from `models` and exits 1 on either, so the
+    // flagged forms are skipped there. The plain listing stays the last resort on every version,
+    // so a flag disappearing again costs names and dates rather than the whole catalog.
+    if !Self.isVersion2OrLater(version) {
+      // Offline, --refresh fails; the existing cache is still better than no catalog.
+      if modelCacheIsStale(environment: environment),
+        let refreshed = await list(["models", "--verbose", "--refresh"])
+      {
+        return refreshed
+      }
+      if let verbose = await list(["models", "--verbose"]) { return verbose }
     }
-    return await list(["models", "--verbose"])
+    return await list(["models"])
+  }
+
+  /// OpenCode 2 changed its command line: `models` lost --verbose and --refresh, and --model is
+  /// accepted by `run` but no longer by the top-level TUI command. An unreadable version is
+  /// treated as the older line, whose flags every caller already falls back from.
+  static func isVersion2OrLater(_ version: String) -> Bool {
+    guard
+      let match = version.firstMatch(of: /(\d+)\.\d+/),
+      let major = Int(match.1)
+    else { return false }
+    return major >= 2
   }
 
   private func modelCacheIsStale(environment: [String: String]) -> Bool {
@@ -1670,13 +1705,14 @@ public struct OpenCodeAdapter: AgentAdapter {
   }
 
   public func buildLaunchSpec(_ request: AgentLaunchRequest) async throws -> ProcessLaunchSpec {
-    guard case .installed(let path, _) = await detectInstallation() else {
+    guard case .installed(let path, let version) = await detectInstallation() else {
       throw RuntimeError.launchFailed("OpenCode is not installed")
     }
     guard request.executionStrategy.isSupported(by: .openCode) else {
       throw RuntimeError.launchFailed(
         "\(request.executionStrategy.rawValue) is not supported by OpenCode")
     }
+    let modelViaConfiguration = request.prompt == nil && Self.isVersion2OrLater(version)
 
     var arguments: [String] = []
     if let prompt = request.prompt {
@@ -1692,13 +1728,16 @@ public struct OpenCodeAdapter: AgentAdapter {
       arguments.append(openCodePrompt(request, prompt: prompt))
     } else {
       if let sessionID = request.resumeSessionID { arguments += ["--session", sessionID] }
-      if let model = request.model { arguments += ["--model", model] }
+      // OpenCode 2's top-level command rejects --model and exits before the TUI draws, so there
+      // the choice travels in the injected config instead.
+      if let model = request.model, !modelViaConfiguration { arguments += ["--model", model] }
     }
 
     return ProcessLaunchSpec(
       executable: path,
       arguments: arguments,
-      environment: injectedConfiguration(request),
+      environment: injectedConfiguration(
+        request, model: modelViaConfiguration ? request.model : nil),
       workingDirectory: request.workspacePath
     )
   }
@@ -1720,8 +1759,11 @@ public struct OpenCodeAdapter: AgentAdapter {
   /// servers and settings survive, and each node's scoped token stays private to its own process
   /// — two OpenCode nodes in one directory cannot overwrite each other the way a shared config
   /// file would allow.
-  private func injectedConfiguration(_ request: AgentLaunchRequest) -> [String: String] {
+  private func injectedConfiguration(
+    _ request: AgentLaunchRequest, model: String? = nil
+  ) -> [String: String] {
     var configuration: [String: Any] = [:]
+    if let model { configuration["model"] = model }
 
     if let mcpExecutable = request.ottoMCPExecutable {
       configuration["mcp"] = [

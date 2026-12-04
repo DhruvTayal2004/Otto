@@ -38,6 +38,14 @@ public struct Routine: Codable, Identifiable, Sendable, Equatable {
   public var reviewOnHome: Bool? = nil
   /// What the agent does once the person approves its answer, e.g. "Post it in #tips".
   public var afterApproval: String? = nil
+  /// When a run last finished successfully (completed or reported no change). Owned by the
+  /// engine; edits from tools never overwrite it.
+  public var lastSuccessfulRunAt: Date? = nil
+  /// Failed or timed-out runs since the last success. Owned by the engine.
+  public var consecutiveFailures: Int? = nil
+  /// Set when a run was stopped because it waited too long for an approval nobody gave.
+  /// Cleared by the next success or by changing the automation's access or instruction.
+  public var stalledReason: String? = nil
 
   public init(
     id: UUID = UUID(), name: String, instruction: String, trigger: RoutineTrigger,

@@ -386,19 +386,41 @@ struct AutomationsView: View {
 
   // MARK: Card
 
+  /// The word on an automation's status chip. Healthy ones carry none.
+  static func healthChip(_ status: RoutineHealth.Status) -> String? {
+    switch status {
+    case .healthy: nil
+    case .paused: "PAUSED"
+    case .needsAttention: "NEEDS ATTENTION"
+    case .stalled: "STALLED"
+    }
+  }
+
+  private func healthTint(_ status: RoutineHealth.Status) -> Color {
+    switch status {
+    case .healthy, .paused: palette.muted
+    case .needsAttention: palette.amber
+    case .stalled: palette.red
+    }
+  }
+
   private func card(_ routine: Routine) -> some View {
     let lastRun = routines.recentRuns(routineID: routine.id, limit: 1).first
     let next = routine.enabled ? RoutineEngine.nextScheduledFire(for: routine, after: .now) : nil
+    let health = routine.health
     return HStack(alignment: .top, spacing: 14) {
       agentBadge(routine.target)
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
           Text(routine.name).font(.ottoDisplay(15).weight(.semibold)).lineLimit(1)
-          if !routine.enabled {
-            Text("PAUSED").font(.ottoMono(9, weight: .medium)).tracking(1.5)
-              .foregroundStyle(palette.muted)
+          if let chip = Self.healthChip(health.status) {
+            let tint = healthTint(health.status)
+            Text(chip).font(.ottoMono(9, weight: .medium)).tracking(1.5)
+              .foregroundStyle(tint)
               .padding(.horizontal, 6).padding(.vertical, 2)
-              .background(palette.paper.opacity(0.08), in: Capsule())
+              .background(tint.opacity(health.status == .paused ? 0.08 : 0.12), in: Capsule())
+              .help(health.reason ?? "")
+              .accessibilityLabel("Status: \(chip.lowercased())")
           }
         }
         Text(Self.firstLine(of: routine.instruction))
@@ -427,9 +449,16 @@ struct AutomationsView: View {
           if let next {
             Text("Next \(next.formatted(.relative(presentation: .named)))")
           }
+          if let success = health.lastSuccessfulRunAt, lastRun?.outcome == .failed {
+            Text("Last worked \(success.formatted(.relative(presentation: .named)))")
+          }
         }
         .font(.ottoDisplay(11)).foregroundStyle(palette.muted.opacity(0.9))
-        if let error = routine.lastError {
+        if let reason = health.reason, health.status != .healthy {
+          Text(reason).font(.ottoDisplay(11))
+            .foregroundStyle(health.status == .paused ? palette.muted : healthTint(health.status))
+            .lineLimit(3)
+        } else if let error = routine.lastError {
           Text(error).font(.ottoDisplay(11)).foregroundStyle(palette.red).lineLimit(2)
         }
       }

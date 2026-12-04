@@ -68,6 +68,35 @@ struct ChatChannelReplyFormatterTests {
         == "To: Hugo\nSubject: Hello\n\nHey Hugo,\n\nThanks.\n(inbox in Otto)")
   }
 
+  @Test("An answer card becomes one plain line of figures for a phone")
+  func answerCardPlainText() {
+    let reply = """
+      Here is how it went.
+
+      ```otto-card
+      {"title":"Your Instagram","metrics":[{"label":"Followers","value":"34.1K","status":"good"},
+      {"label":"Engagement","value":"1.4%","status":"bad"}],"summary":"Engagement is below target."}
+      ```
+      """
+    let text = ChatChannelReplyFormatter.plainText(reply)
+    #expect(
+      text
+        == "Here is how it went.\n\nYour Instagram: Followers (34.1K), Engagement (1.4%) — Engagement is below target."
+    )
+    #expect(!text.contains("{"))
+    #expect(!text.contains("card card"))
+  }
+
+  @Test("A card without a summary has no dash; an invalid card becomes a short note")
+  func answerCardVariants() {
+    let plain = ChatChannelReplyFormatter.plainText(
+      "```otto-card\n{\"title\":\"Sales\",\"metrics\":[{\"label\":\"Revenue\",\"value\":\"$4K\"}]}\n```")
+    #expect(plain == "Sales: Revenue ($4K)")
+    let invalid = ChatChannelReplyFormatter.plainText("```otto-card\n{\"title\":\"Sales\"\n```")
+    #expect(invalid == "(summary card in Otto)")
+    #expect(ChatChannelReplyFormatter.telegramMessages("```muse-card\nbroken\n```") == ["(summary card in Otto)"])
+  }
+
   @Test("A two-column table becomes one bullet per row")
   func twoColumnTable() {
     let reply = """

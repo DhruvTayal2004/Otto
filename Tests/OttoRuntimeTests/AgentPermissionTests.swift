@@ -234,7 +234,7 @@ struct AgentPermissionTests {
     let index = try #require(spec.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       spec.arguments[index + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__smtp_send,mcp__otto__calendar_create_event"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user,mcp__otto__smtp_send,mcp__otto__calendar_create_event"
     )
     // A server-wide grant would let terminal.run, agent.spawn, ... skip every prompt.
     #expect(!spec.arguments.contains("mcp__otto"))
@@ -254,7 +254,7 @@ struct AgentPermissionTests {
     let readOnlyIndex = try #require(readOnly.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       readOnly.arguments[readOnlyIndex + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user"
     )
 
     let noList = try await adapter.buildLaunchSpec(
@@ -267,7 +267,7 @@ struct AgentPermissionTests {
     let noListIndex = try #require(noList.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       noList.arguments[noListIndex + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user"
     )
 
     let bypass = try await adapter.buildLaunchSpec(

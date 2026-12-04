@@ -4,6 +4,12 @@ All notable changes to Otto (called Muse before 0.2.0) are documented here. Each
 published verbatim as the in-app update notes and on the download site, so write for users:
 lead with what they can now do, not how it was implemented.
 
+## Unreleased
+
+### Fixed
+
+- **Otto Harness sessions no longer fail when the connection to the model drops for a moment.** A reply that stalled partway used to end the whole turn with "The request timed out". Otto now asks again, up to twice, and tells you when it does.
+
 ## 0.2.19 — 2026-11-25
 
 ### New

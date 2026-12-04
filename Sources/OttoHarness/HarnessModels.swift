@@ -6,22 +6,38 @@ public enum HarnessMessageRole: String, Codable, Sendable {
   case assistant
 }
 
+/// An image sent with a message. Only the local path is persisted; the bytes are read and
+/// base64-encoded when a request is built, so session files never carry image data.
+public struct HarnessImageAttachment: Codable, Equatable, Sendable {
+  public var path: String
+  public var mimeType: String
+
+  public init(path: String, mimeType: String) {
+    self.path = path
+    self.mimeType = mimeType
+  }
+}
+
 public struct HarnessMessage: Codable, Equatable, Sendable {
   public var id: UUID
   public var role: HarnessMessageRole
   public var content: String
   public var createdAt: Date
+  /// Absent in sessions saved before images were supported.
+  public var images: [HarnessImageAttachment]?
 
   public init(
     id: UUID = UUID(),
     role: HarnessMessageRole,
     content: String,
-    createdAt: Date = Date()
+    createdAt: Date = Date(),
+    images: [HarnessImageAttachment]? = nil
   ) {
     self.id = id
     self.role = role
     self.content = content
     self.createdAt = createdAt
+    self.images = images?.isEmpty == true ? nil : images
   }
 }
 
@@ -45,6 +61,9 @@ public struct HarnessSession: Codable, Equatable, Sendable {
   public var toolReceipts: [HarnessToolReceipt]?
   /// Summary of messages folded out of `messages` to fit the model's context window.
   public var compaction: HarnessCompaction?
+  /// Tool work of a turn still in progress, saved after every tool call. A turn that ends
+  /// normally clears it; one whose process was killed leaves it for the next turn to recover.
+  public var inFlightCheckpoint: HarnessCheckpoint?
 
   public init(
     id: String = HarnessSession.makeID(),
@@ -140,6 +159,29 @@ public struct HarnessBackendRequest: Equatable, Sendable {
   }
 }
 
+/// Why the model stopped writing, normalised across Chat Completions `finish_reason`, Messages
+/// `stop_reason` and Responses `status` / `incomplete_details`.
+public enum HarnessStopReason: String, Codable, Equatable, Sendable {
+  case completed
+  case toolUse
+  /// The reply hit the output token limit and stops mid-answer.
+  case length
+  case contentFilter
+  case other
+
+  public static func normalize(_ raw: String?) -> HarnessStopReason? {
+    guard let raw = raw?.lowercased(), !raw.isEmpty else { return nil }
+    switch raw {
+    case "stop", "end_turn", "completed", "stop_sequence", "eos": return .completed
+    case "tool_calls", "tool_use", "function_call": return .toolUse
+    case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
+      return .length
+    case "content_filter", "refusal", "safety": return .contentFilter
+    default: return .other
+    }
+  }
+}
+
 public struct HarnessBackendResponse: Equatable, Sendable {
   /// Opaque continuation data returned to the same backend for the next tool round. A Responses
   /// API backend can use an ID; a Messages backend can carry its assistant tool-use content.
@@ -148,36 +190,81 @@ public struct HarnessBackendResponse: Equatable, Sendable {
   public var toolCalls: [HarnessToolCall]
   /// Tokens the provider billed for this one request, when it reported them.
   public var usage: HarnessTokenUsage?
+  /// Why the model stopped, when the provider said.
+  public var stopReason: HarnessStopReason?
+
+  /// True when the reply was cut off by the output token limit.
+  public var wasTruncated: Bool { stopReason == .length }
 
   public init(
     providerContinuation: JSONValue? = nil,
     text: String = "",
     toolCalls: [HarnessToolCall] = [],
-    usage: HarnessTokenUsage? = nil
+    usage: HarnessTokenUsage? = nil,
+    stopReason: HarnessStopReason? = nil
   ) {
     self.providerContinuation = providerContinuation
     self.text = text
     self.toolCalls = toolCalls
     self.usage = usage
+    self.stopReason = stopReason
   }
 }
 
 public protocol HarnessModelBackend: Sendable {
   var providerID: String { get }
   func complete(_ request: HarnessBackendRequest) async throws -> HarnessBackendResponse
+  /// Streams the reply's text to `onTextDelta` as it arrives, then returns the whole response.
+  /// Backends that cannot stream inherit a default that sends nothing until the reply is done.
+  func complete(
+    _ request: HarnessBackendRequest, onTextDelta: @Sendable (String) -> Void
+  ) async throws -> HarnessBackendResponse
+}
+
+extension HarnessModelBackend {
+  public func complete(
+    _ request: HarnessBackendRequest, onTextDelta: @Sendable (String) -> Void
+  ) async throws -> HarnessBackendResponse {
+    try await complete(request)
+  }
 }
 
 public protocol HarnessToolExecutor: Sendable {
   func execute(_ call: HarnessToolCall) async throws -> String
+  /// True when the call only reads, so it may run concurrently with other such calls in the
+  /// same round. Unknown tools are treated as mutating.
+  func isParallelSafe(_ call: HarnessToolCall) -> Bool
+}
+
+extension HarnessToolExecutor {
+  public func isParallelSafe(_ call: HarnessToolCall) -> Bool { false }
+}
+
+/// A tool list that can grow during a turn, such as Otto tools the model loads on demand. The
+/// runner reads it before every tool round.
+public protocol HarnessToolSet: Sendable {
+  func activeTools() async -> [HarnessTool]
 }
 
 public enum HarnessEvent: Equatable, Sendable {
   case sessionStarted(String)
-  case toolStarted(name: String)
+  case toolStarted(name: String, arguments: JSONValue = .null)
   /// Older messages were summarised so the conversation fits `contextWindow` tokens.
   case compacted(foldedMessages: Int, contextWindow: Int)
   /// The provider rejected a prompt of about `promptTokens` as too long for the model.
   case contextOverflow(promptTokens: Int)
+  /// A model request lost its connection before the reply arrived and is being sent again.
+  /// `attempt` counts the retries, starting at 1.
+  case retryingRequest(attempt: Int)
+  /// The turn used its tool-round budget; the model is asked to answer from what it found.
+  case forcedSynthesis
+  /// The reply was cut off by the output limit and the model is asked to continue it.
+  case continuingTruncatedReply(attempt: Int)
+  /// Part of the reply's text, as the provider streams it.
+  case textDelta(String)
+  /// Text streamed since the last reset was narration before tool calls (or a request that is
+  /// being retried), not the answer; a live view should clear it.
+  case streamedTextDiscarded
 }
 
 public struct HarnessTurnResult: Equatable, Sendable {

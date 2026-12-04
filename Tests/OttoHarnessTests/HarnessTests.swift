@@ -312,6 +312,49 @@ struct HarnessTests {
     #expect(resultBlocks.first?["tool_use_id"] as? String == "tool-1")
   }
 
+  @Test("A model request whose connection dropped is sent again")
+  func droppedConnectionIsRetried() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let backend = FlakyBackend(failures: [
+      URLError(.timedOut), URLError(.networkConnectionLost),
+    ])
+    let log = EventLog()
+    let runner = HarnessRunner(
+      sessionStore: HarnessSessionStore(rootURL: fixture.url),
+      retryDelays: [.milliseconds(1), .milliseconds(1)])
+    let result = try await runner.run(
+      HarnessTurnRequest(
+        providerID: "local", modelID: "m", systemInstructions: "", prompt: "Hi"),
+      backend: backend, onEvent: { log.append($0) })
+
+    #expect(result.text == "Recovered")
+    #expect(await backend.requestCount == 3)
+    #expect(
+      log.events.filter { if case .retryingRequest = $0 { true } else { false } }
+        == [.retryingRequest(attempt: 1), .retryingRequest(attempt: 2)])
+  }
+
+  @Test("Retrying stops after the allowed repeats and never repeats a provider's answer")
+  func retryIsBounded() async throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let store = HarnessSessionStore(rootURL: fixture.url)
+    let runner = HarnessRunner(sessionStore: store, retryDelays: [.milliseconds(1)])
+    let request = HarnessTurnRequest(
+      providerID: "local", modelID: "m", systemInstructions: "", prompt: "Hi")
+
+    let dead = FlakyBackend(failures: [URLError(.timedOut), URLError(.timedOut)])
+    await #expect(throws: URLError.self) { try await runner.run(request, backend: dead) }
+    #expect(await dead.requestCount == 2)
+
+    let refused = FlakyBackend(failures: [HarnessError.providerRequestFailed("Invalid API key")])
+    await #expect(throws: HarnessError.providerRequestFailed("Invalid API key")) {
+      try await runner.run(request, backend: refused)
+    }
+    #expect(await refused.requestCount == 1)
+  }
+
   @Test("Kimi-compatible chat receives system instructions and tool messages")
   func chatCompletionsRequestAndToolContinuation() throws {
     let backend = OpenAIChatCompletionsBackend(
@@ -351,6 +394,28 @@ struct HarnessTests {
     #expect(messages.last?["tool_call_id"] as? String == "call-1")
     #expect(messages.last?["content"] as? String == "saved decision")
   }
+}
+
+private actor FlakyBackend: HarnessModelBackend {
+  nonisolated let providerID = "local"
+  private var failures: [any Error]
+  private(set) var requestCount = 0
+
+  init(failures: [any Error]) { self.failures = failures }
+
+  func complete(_ request: HarnessBackendRequest) async throws -> HarnessBackendResponse {
+    requestCount += 1
+    if !failures.isEmpty { throw failures.removeFirst() }
+    return HarnessBackendResponse(text: "Recovered")
+  }
+}
+
+private final class EventLog: @unchecked Sendable {
+  private let lock = NSLock()
+  private var stored: [HarnessEvent] = []
+
+  func append(_ event: HarnessEvent) { lock.withLock { stored.append(event) } }
+  var events: [HarnessEvent] { lock.withLock { stored } }
 }
 
 private actor ScriptedBackend: HarnessModelBackend {

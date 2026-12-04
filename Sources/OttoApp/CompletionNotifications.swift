@@ -1,4 +1,5 @@
 import AppKit
+import OttoApplicationTools
 import OttoCore
 import OttoModels
 import OttoRuntime
@@ -44,6 +45,9 @@ final class CompletionNotifications: NSObject, ObservableObject, UNUserNotificat
     services.watchdogAlertHandler = { [weak self, weak services] findings in
       guard let self, let services else { return }
       Task { await self.notifyWatchdog(findings, services: services, store: store) }
+    }
+    services.userNotificationHandler = { [weak self] request in
+      await self?.notifyUser(request) ?? false
     }
     Task { await requestPermissionIfEnabled() }
   }
@@ -100,6 +104,39 @@ final class CompletionNotifications: NSObject, ObservableObject, UNUserNotificat
       try await UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: key, content: content, trigger: nil))
     } catch { permissionStatus = "Could not show notification: \(error.localizedDescription)" }
+  }
+
+  /// A `notify.user` message an agent sent on purpose. Obeys the person's switch for Otto's
+  /// notifications and macOS's own permission; returns whether the banner was handed to macOS.
+  private func notifyUser(_ request: UserNotificationRequest) async -> Bool {
+    guard Self.enabled(Self.enabledKey) else { return false }
+    let settings = await UNUserNotificationCenter.current().notificationSettings()
+    guard [.authorized, .provisional].contains(settings.authorizationStatus) else {
+      return false
+    }
+    let content = UNMutableNotificationContent()
+    content.title = request.title
+    content.subtitle = request.source
+    content.body = request.body
+    if let nodeID = request.nodeID {
+      content.threadIdentifier = nodeID.uuidString
+      content.userInfo = ["nodeID": nodeID.uuidString]
+    }
+    if request.urgency == .urgent {
+      content.interruptionLevel = .timeSensitive
+    } else if request.urgency == .low {
+      content.interruptionLevel = .passive
+    }
+    if Self.enabled(Self.soundKey) || request.urgency == .urgent { content.sound = .default }
+    do {
+      try await UNUserNotificationCenter.current().add(
+        UNNotificationRequest(
+          identifier: "notify:\(UUID().uuidString)", content: content, trigger: nil))
+      return true
+    } catch {
+      permissionStatus = "Could not show notification: \(error.localizedDescription)"
+      return false
+    }
   }
 
   /// The watchdog already de-duplicates; each agent keeps a single banner that a repeat replaces.

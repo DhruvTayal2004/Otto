@@ -164,7 +164,7 @@ struct HarnessCompactionTests {
 }
 
 extension HarnessBackendRequest {
-  fileprivate var conversationMessages: [HarnessMessage]? {
+  var conversationMessages: [HarnessMessage]? {
     if case .conversation(let messages) = input { return messages }
     return nil
   }
