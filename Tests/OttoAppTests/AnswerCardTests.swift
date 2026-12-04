@@ -62,6 +62,7 @@ struct AnswerCardTests {
   }
 
   @Test("Theme tokens colour judged figures")
+  @MainActor
   func paletteTokens() {
     let palette = OttoPalette.fieldNotes
     #expect(AnswerCardView.tint(.good, palette: palette) == palette.signal)

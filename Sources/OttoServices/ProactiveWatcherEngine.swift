@@ -34,16 +34,19 @@ public actor ProactiveWatcherStore {
   private var state = State()
   public private(set) var persistenceError: String?
   private let fileURL: URL
+  /// Open `beginBatch` calls. While one is open, check results stay in memory and are
+  /// written once, when the last batch ends.
+  private var batchDepth = 0
+  /// Check results not yet on disk.
+  public private(set) var hasUnsavedChanges = false
+  /// Times `watchers.json` was written (tests).
+  public private(set) var saveCount = 0
 
   public init(workspacePath: String) {
     fileURL = URL(fileURLWithPath: workspacePath).appending(path: ".otto/proactive/watchers.json")
-    do {
-      if let saved = try WorkspaceJSONFile.load(State.self, from: fileURL, fileManager: .default)
-      {
-        state = saved
-      }
-    } catch {
-      persistenceError = error.localizedDescription
+    // A damaged file is set aside and the last good copy used; Proactive never stays off.
+    if let saved = WorkspaceJSONFile.loadRecovering(State.self, from: fileURL, fileManager: .default) {
+      state = saved
     }
   }
 
@@ -89,11 +92,54 @@ public actor ProactiveWatcherStore {
     try persist(next)
   }
 
-  private func persist(_ next: State) throws {
-    if let persistenceError { throw StoreError.unavailable(persistenceError) }
+  /// Records what one check found. Inside a batch it changes memory only (the batch's end
+  /// writes it); outside one it is saved at once, like `update`.
+  @discardableResult
+  public func recordCheck(id: UUID, _ change: @Sendable (inout ProactiveWatcher) -> Void) throws
+    -> ProactiveWatcher
+  {
+    guard batchDepth > 0 else { return try update(id: id, change) }
+    guard let index = state.watchers.firstIndex(where: { $0.id == id }) else {
+      throw StoreError.unknownWatcher
+    }
+    change(&state.watchers[index])
+    state.watchers[index].id = id
+    hasUnsavedChanges = true
+    return state.watchers[index]
+  }
+
+  /// Starts a batch: one cycle's check results are written together when it ends, so 50
+  /// watchers cost one write (plus its `.bak`) per cycle instead of 50.
+  public func beginBatch() { batchDepth += 1 }
+
+  /// Ends a batch, writing everything it recorded once the last open batch ends. Always
+  /// called, including after a deadline or cancellation cut the cycle short.
+  public func endBatch() {
+    batchDepth = max(0, batchDepth - 1)
+    if batchDepth == 0 { flush() }
+  }
+
+  /// Writes check results still in memory. A failed write is kept for the next try.
+  public func flush() {
+    guard hasUnsavedChanges else { return }
     do {
-      try WorkspaceJSONFile.save(next, to: fileURL, fileManager: .default)
+      try WorkspaceJSONFile.saveKeepingBackup(state, to: fileURL, fileManager: .default)
+      saveCount += 1
+      hasUnsavedChanges = false
+      persistenceError = nil
+    } catch {
+      persistenceError = error.localizedDescription
+    }
+  }
+
+  private func persist(_ next: State) throws {
+    do {
+      try WorkspaceJSONFile.saveKeepingBackup(next, to: fileURL, fileManager: .default)
+      saveCount += 1
       state = next
+      // `next` was built on top of any batched results, so they are on disk now too.
+      hasUnsavedChanges = false
+      persistenceError = nil
     } catch {
       persistenceError = error.localizedDescription
       throw StoreError.unavailable(error.localizedDescription)
@@ -154,14 +200,33 @@ public struct ProcessCommandRunner: ProactiveCommandRunning {
     let process = Process()
     var stderr = Data()
     var timedOut = false
+    var cancelled = false
+
+    /// Cancelled (a "Check now" deadline): stop the command now rather than at its timeout.
+    func cancel() {
+      lock.lock()
+      cancelled = true
+      lock.unlock()
+      if process.isRunning { process.terminate() }
+    }
   }
 
   public func run(_ arguments: [String], currentDirectory: String?, timeout: TimeInterval)
     async throws -> ProactiveCommandResult
   {
+    let box = Box()
+    return try await withTaskCancellationHandler {
+      try await run(arguments, currentDirectory: currentDirectory, timeout: timeout, box: box)
+    } onCancel: {
+      box.cancel()
+    }
+  }
+
+  private func run(
+    _ arguments: [String], currentDirectory: String?, timeout: TimeInterval, box: Box
+  ) async throws -> ProactiveCommandResult {
     try await withCheckedThrowingContinuation { continuation in
       DispatchQueue.global(qos: .utility).async {
-        let box = Box()
         let process = box.process
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = arguments
@@ -181,11 +246,20 @@ public struct ProcessCommandRunner: ProactiveCommandRunning {
         process.standardError = errors
         process.standardInput = FileHandle.nullDevice
         do {
+          box.lock.lock()
+          let cancelledEarly = box.cancelled
+          box.lock.unlock()
+          if cancelledEarly { throw CancellationError() }
           try process.run()
         } catch {
           continuation.resume(throwing: error)
           return
         }
+        // Cancelled between the check above and the launch: stop it now.
+        box.lock.lock()
+        let cancelledDuringLaunch = box.cancelled
+        box.lock.unlock()
+        if cancelledDuringLaunch, process.isRunning { process.terminate() }
         let deadline = DispatchWorkItem {
           box.lock.lock()
           box.timedOut = true
@@ -208,8 +282,13 @@ public struct ProcessCommandRunner: ProactiveCommandRunning {
         deadline.cancel()
         box.lock.lock()
         let timedOut = box.timedOut
+        let cancelled = box.cancelled
         let stderr = box.stderr
         box.lock.unlock()
+        if cancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
         if timedOut {
           continuation.resume(
             throwing: ProactiveCheckError("\(arguments.first ?? "Command") timed out"))
@@ -491,21 +570,60 @@ public actor MacWakeWatcherChecker: ProactiveWatcherChecker {
 
 // MARK: - Engine
 
+/// What one pass over the watchers did: the new signals, how many watchers actually ran and
+/// how many of those failed (each failure is also recorded on its watcher).
+public struct ProactiveWatcherRunSummary: Sendable, Equatable {
+  public var signals: [ProactiveSignal]
+  public var checkedCount: Int
+  public var failedCount: Int
+  /// False when Proactive was switched off or snoozed, so nothing ran.
+  public var active: Bool
+  /// Due watchers the pass did not finish: still running when the deadline passed (they were
+  /// cancelled and wrote nothing) or never started. They are checked on a later pass.
+  public var skippedCount: Int
+  /// The deadline passed (or the pass was cancelled) before every due watcher finished.
+  public var timedOut: Bool
+
+  public init(
+    signals: [ProactiveSignal] = [], checkedCount: Int = 0, failedCount: Int = 0,
+    active: Bool = true, skippedCount: Int = 0, timedOut: Bool = false
+  ) {
+    self.signals = signals
+    self.checkedCount = checkedCount
+    self.failedCount = failedCount
+    self.active = active
+    self.skippedCount = skippedCount
+    self.timedOut = timedOut
+  }
+}
+
 public actor ProactiveWatcherEngine {
   public typealias SignalHandler = @Sendable ([ProactiveSignal]) async -> Void
+  /// Whether watchers may run at all right now (the global switch and snooze).
+  public typealias ActivityGate = @Sendable (Date) async -> Bool
 
   public let store: ProactiveWatcherStore
   private var checkers: [ProactiveWatcherKind: any ProactiveWatcherChecker] = [:]
   private var onSignals: SignalHandler?
+  private var activityGate: ActivityGate?
   private var running: Set<UUID> = []
 
   public init(
     store: ProactiveWatcherStore, checkers: [any ProactiveWatcherChecker],
-    onSignals: SignalHandler? = nil
+    onSignals: SignalHandler? = nil, activityGate: ActivityGate? = nil
   ) {
     self.store = store
     for checker in checkers { self.checkers[checker.kind] = checker }
     self.onSignals = onSignals
+    self.activityGate = activityGate
+  }
+
+  public func setActivityGate(_ gate: ActivityGate?) { activityGate = gate }
+
+  /// False while Proactive is switched off or snoozed.
+  public func isActive(at now: Date) async -> Bool {
+    guard let activityGate else { return true }
+    return await activityGate(now)
   }
 
   public func setSignalHandler(_ handler: SignalHandler?) { onSignals = handler }
@@ -516,25 +634,128 @@ public actor ProactiveWatcherEngine {
   /// and only run from `recordReturn`.
   @discardableResult
   public func runDueWatchers(now: Date = .now) async -> [ProactiveSignal] {
-    var raised: [ProactiveSignal] = []
-    for watcher in await store.watchers
-    where watcher.kind != .macWake && watcher.isDue(at: now) && checkers[watcher.kind] != nil {
-      raised += (try? await runWatcher(id: watcher.id, now: now)) ?? []
-    }
-    return raised
+    await runWatchersDetailed(now: now).signals
   }
+
+  /// Checks enabled watchers and reports how many ran, failed and were cut short. Scheduled
+  /// passes check only due watchers (interval, backoff and `options` respected); `forceAll`
+  /// checks every enabled watcher now, as "Check now" does. Wake watchers never run here.
+  ///
+  /// With a `deadline`, the pass returns once it passes even if some sources hang: those are
+  /// cancelled (an MCP server is killed with its whole process group), record nothing and
+  /// count as skipped. Check results are written to `watchers.json` once, at the end.
+  @discardableResult
+  public func runWatchersDetailed(
+    now: Date = .now, forceAll: Bool = false, options: ProactiveSchedulingOptions = .exact,
+    deadline: Duration? = nil
+  ) async -> ProactiveWatcherRunSummary {
+    guard await isActive(at: now) else { return ProactiveWatcherRunSummary(active: false) }
+    // `forceAll` ignores the interval and the error backoff alike: a person pressing "Check
+    // now" retries a failing source at once.
+    let enabled = await store.watchers.filter { watcher in
+      watcher.kind != .macWake && watcher.enabled && checkers[watcher.kind] != nil
+    }
+    let due = forceAll ? enabled : options.select(enabled, at: now)
+    guard !due.isEmpty else { return ProactiveWatcherRunSummary() }
+    // A few at a time, so one slow or hanging source cannot hold up the healthy ones. Results
+    // are kept in watcher order so a cycle's signals read the same however reads interleave.
+    let ids = due.map(\.id)
+    let collector = OutcomeCollector(count: ids.count)
+    let limit = Self.maxConcurrentChecks
+    await store.beginBatch()
+    let work = Task {
+      await withTaskGroup(of: (Int, CheckOutcome?).self) { group in
+        var next = 0
+        func launch() {
+          guard next < ids.count, !Task.isCancelled else { return }
+          let index = next
+          let id = ids[index]
+          next += 1
+          group.addTask {
+            (index, try? await self.checkWatcher(id: id, now: now, slot: (collector, index)))
+          }
+        }
+        for _ in 0..<min(limit, ids.count) { launch() }
+        while let (index, outcome) = await group.next() {
+          _ = collector.claim(index, outcome ?? CheckOutcome(failed: true))
+          launch()
+        }
+      }
+    }
+    let finished = await ProactiveDeadline.wait(for: work, deadline: deadline)
+    if !finished { work.cancel() }
+    await store.endBatch()
+    var summary = ProactiveWatcherRunSummary(timedOut: !finished)
+    // Closing first means a check still in flight can no longer write a baseline whose
+    // signals this summary would miss: it finds the slot closed and records nothing.
+    for outcome in collector.close() {
+      guard let outcome, !outcome.cancelled else {
+        summary.skippedCount += 1
+        continue
+      }
+      guard outcome.ran else { continue }
+      summary.checkedCount += 1
+      if outcome.failed { summary.failedCount += 1 }
+      summary.signals += outcome.signals
+    }
+    return summary
+  }
+
+  /// One slot per due watcher. A check claims its slot before it records anything, and the
+  /// pass closes the collector before it reads it, so every recorded baseline's signals are
+  /// in the summary and nothing is recorded after it was read.
+  final class OutcomeCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [CheckOutcome?]
+    private var closed = false
+    init(count: Int) { outcomes = Array(repeating: nil, count: count) }
+
+    /// Fills an empty slot. False when the pass already returned or the slot is taken.
+    func claim(_ index: Int, _ outcome: CheckOutcome) -> Bool {
+      lock.withLock {
+        guard !closed, outcomes[index] == nil else { return false }
+        outcomes[index] = outcome
+        return true
+      }
+    }
+
+    func close() -> [CheckOutcome?] {
+      lock.withLock {
+        closed = true
+        return outcomes
+      }
+    }
+  }
+
+  /// Watchers read at once during one pass.
+  public static let maxConcurrentChecks = 4
 
   /// Checks one watcher now and returns only the signals that are new since its last check.
   /// A failing check is recorded on the watcher (and backs it off) rather than thrown.
   @discardableResult
   public func runWatcher(id: UUID, now: Date = .now) async throws -> [ProactiveSignal] {
+    try await checkWatcher(id: id, now: now).signals
+  }
+
+  struct CheckOutcome: Sendable {
+    var signals: [ProactiveSignal] = []
+    /// False when the watcher was already being checked, so this call did nothing.
+    var ran = true
+    var failed = false
+    /// Cut short by a deadline or cancellation: nothing was recorded.
+    var cancelled = false
+  }
+
+  private func checkWatcher(
+    id: UUID, now: Date, slot: (OutcomeCollector, Int)? = nil
+  ) async throws -> CheckOutcome {
     guard let watcher = await store.watcher(id: id) else {
       throw ProactiveWatcherStore.StoreError.unknownWatcher
     }
     guard let checker = checkers[watcher.kind] else {
       throw ProactiveCheckError("Otto cannot watch \(watcher.kind.rawValue) yet.")
     }
-    guard !running.contains(id) else { return [] }
+    guard !running.contains(id) else { return CheckOutcome(ran: false) }
     running.insert(id)
     defer { running.remove(id) }
 
@@ -542,14 +763,29 @@ public actor ProactiveWatcherEngine {
     do {
       result = try await checker.check(watcher, now: now)
     } catch {
+      // A read cut short by a deadline says nothing about the source: no error, no backoff.
+      if Task.isCancelled { return CheckOutcome(ran: false, cancelled: true) }
+      let failure = CheckOutcome(failed: true)
+      if let (collector, index) = slot, !collector.claim(index, failure) {
+        return CheckOutcome(ran: false, cancelled: true)
+      }
       let message = error.localizedDescription
-      try await store.update(id: id) {
+      try await store.recordCheck(id: id) {
         $0.lastCheckedAt = now
         $0.lastError = message
         $0.consecutiveErrors += 1
       }
-      return []
+      return failure
     }
+
+    // A read can take seconds. If the person turned this source (or Proactive) off, snoozed
+    // it, or the watcher was removed while it was in flight, the answer is thrown away: no
+    // signals and no new baseline, exactly as if the read had never happened.
+    guard let latest = await store.watcher(id: id), latest.enabled, await isActive(at: now) else {
+      return CheckOutcome(ran: false)
+    }
+    // Finished just as the deadline passed: treated like a read that never completed.
+    if Task.isCancelled { return CheckOutcome(ran: false, cancelled: true) }
 
     var seen = Set<String>()
     let current = result.signals.filter { seen.insert($0.fingerprint).inserted }
@@ -565,7 +801,11 @@ public actor ProactiveWatcherEngine {
     let fingerprints = current.map(\.fingerprint)
     let digest = Self.digest(fingerprints)
     let checkpoint = result.checkpoint
-    try await store.update(id: id) {
+    let outcome = CheckOutcome(signals: fresh)
+    if let (collector, index) = slot, !collector.claim(index, outcome) {
+      return CheckOutcome(ran: false, cancelled: true)
+    }
+    try await store.recordCheck(id: id) {
       $0.lastCheckedAt = now
       $0.lastError = nil
       $0.consecutiveErrors = 0
@@ -574,13 +814,15 @@ public actor ProactiveWatcherEngine {
       $0.checkpoint = checkpoint
     }
     if !fresh.isEmpty, let onSignals { await onSignals(fresh) }
-    return fresh
+    return outcome
   }
 
   /// Records the user coming back (Mac wake or return from idle) and runs wake watchers now.
   @discardableResult
   public func recordReturn(awaySince: Date, returnedAt: Date = .now) async -> [ProactiveSignal] {
-    guard let wake = checkers[.macWake] as? MacWakeWatcherChecker else { return [] }
+    guard let wake = checkers[.macWake] as? MacWakeWatcherChecker,
+      await isActive(at: returnedAt)
+    else { return [] }
     await wake.record(awaySince: awaySince, returnedAt: returnedAt)
     var raised: [ProactiveSignal] = []
     for watcher in await store.watchers where watcher.kind == .macWake && watcher.enabled {

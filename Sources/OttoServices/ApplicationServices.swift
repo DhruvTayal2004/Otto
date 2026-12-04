@@ -338,6 +338,8 @@ public final class ApplicationServices: ObservableObject {
   public lazy var proactiveWatchers = ProactiveWatcherStore(workspacePath: defaultWorkspacePath)
   /// The live Proactive Engine; see `proactive`.
   var proactiveRuntimeStorage: ProactiveRuntime?
+  /// Home's New updates model; see `homeNewUpdates`.
+  var homeNewUpdatesStorage: HomeNewUpdatesModel?
   lazy var privatePhone = PrivatePhoneConnection()
   public lazy var websiteAccounts = WebsiteAccountService(
     workspacePath: workspacePath,

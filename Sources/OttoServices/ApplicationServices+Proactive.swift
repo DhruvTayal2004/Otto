@@ -21,12 +21,36 @@ public struct ProactiveCycleReport: Codable, Sendable, Equatable {
   public var merged: Int
   /// Project pulse records written to the Brain.
   public var brainObservations: Int
+  /// Signals dropped as noise (bots, automated senders, muted channels…).
+  public var filteredNoise: Int
+  /// False when Proactive was switched off or snoozed, so nothing ran.
+  public var active: Bool
+  /// Watchers that actually ran this cycle.
+  public var watchersChecked: Int
+  /// Of those, how many could not be read (each also keeps its `lastError`).
+  public var watchersFailed: Int
+  /// When the watchers were read. Set for manual "Check now" and scheduled cycles alike.
+  public var checkedAt: Date?
+  /// Due sources the cycle did not finish before its deadline (cut short, nothing recorded).
+  public var watchersSkipped: Int = 0
+  /// The cycle's deadline passed before every due source finished.
+  public var timedOut: Bool = false
+  /// Loose (project-less) updates past the per-cycle cap, folded into one "more updates" card.
+  public var foldedUpdates: Int = 0
+  /// Why a scheduled tick did nothing: `asleep` or `thermal`. Nil when it ran.
+  public var skippedReason: String?
 
   public init(
     ranAt: Date, signals: Int = 0, suggestionsAdded: Int = 0, duplicates: Int = 0,
     suppressed: Int = 0, pushed: Int = 0, heldForQuietHours: Int = 0, merged: Int = 0,
-    brainObservations: Int = 0
+    brainObservations: Int = 0, filteredNoise: Int = 0, active: Bool = true,
+    watchersChecked: Int = 0, watchersFailed: Int = 0, checkedAt: Date? = nil
   ) {
+    self.watchersChecked = watchersChecked
+    self.watchersFailed = watchersFailed
+    self.checkedAt = checkedAt
+    self.filteredNoise = filteredNoise
+    self.active = active
     self.merged = merged
     self.brainObservations = brainObservations
     self.ranAt = ranAt
@@ -63,8 +87,33 @@ public final class ProactiveRuntime {
   /// Injectable so tests can move time across sleep, wake and quiet hours.
   public var clock: @Sendable () -> Date = { .now }
   public var calendar: Calendar = .current
+  /// Reads opted-in MCP servers. Tests shorten its timeout or inject a URL session.
+  public var mcpClient = ProactiveMCPClient()
+  /// Where MCP servers are configured. Tests point this at a temporary directory.
+  public var mcpConfigPaths: ProactiveMCPConfigPaths
+  /// Used for `${VAR}` expansion in MCP configuration; values are never stored.
+  public var mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment
+  /// What Otto learned about each configured MCP server (feed or tool, and how to read it).
+  public let mcpCatalog: ProactiveMCPCatalogStore
   public private(set) var lastCycle: ProactiveCycleReport?
   public private(set) var awaySince: Date?
+  /// Parsed MCP configuration, reused until a configuration file changes.
+  public let mcpDiscoveryCache = ProactiveMCPDiscoveryCache()
+  /// Low Power Mode and the thermal state, read at every background tick. Tests inject one.
+  public var powerState: @Sendable () -> ProactivePowerState = { .current() }
+  /// Between `systemWillSleep` and `systemDidWake`: background ticks do nothing.
+  public private(set) var isSystemAsleep = false
+  /// The longest a manual "Check now" takes, including the Auto-Tap look before it. Sources
+  /// still reading when it passes are cancelled and reported as not finished.
+  public var checkNowDeadline: Duration = .seconds(25)
+  /// The longest a background tick runs, so it ends before the next one is due.
+  public var backgroundTickDeadline: Duration = .seconds(50)
+  /// Loose updates (no project) that each get their own card per cycle; the rest are folded
+  /// into one, so a burst across 50 sources cannot flood New updates.
+  public static let maxLooseSuggestionsPerCycle = 6
+  /// Fires on the main actor whenever suggestions, sources or the policy may have changed, so
+  /// Home's New updates can refresh without polling.
+  public let changes = PassthroughSubject<Void, Never>()
   private weak var services: ApplicationServices?
   private var observers: [NSObjectProtocol] = []
 
@@ -74,11 +123,15 @@ public final class ProactiveRuntime {
     let git = ProactiveGitInspectorBox(CommandGitInspector())
     readerBox = reader
     gitBox = git
-    policy = ProactivePolicyStore(workspacePath: services.defaultWorkspacePath)
+    let policy = ProactivePolicyStore(workspacePath: services.defaultWorkspacePath)
+    self.policy = policy
+    mcpConfigPaths = .standard(
+      homeDirectory: NSHomeDirectory(), workspacePath: services.defaultWorkspacePath)
     learning = ProactiveLearningLoop(workspacePath: services.defaultWorkspacePath)
+    mcpCatalog = ProactiveMCPCatalogStore(workspacePath: services.defaultWorkspacePath)
     autoTap = ProactiveAutoTapService(
       watchers: services.proactiveWatchers, policy: policy, git: git)
-    engine = services.makeProactiveWatcherEngine(connectorReader: reader)
+    engine = services.makeProactiveWatcherEngine(connectorReader: reader, policy: policy)
     pushBridge = ProactivePushBridge(workspacePath: services.defaultWorkspacePath) {
       [weak services] push in
       await services?.deliverProactivePush(push) ?? false
@@ -86,6 +139,51 @@ public final class ProactiveRuntime {
   }
 
   public var isBackgroundRunning: Bool { scheduler != nil }
+
+  /// Tells Home (and anything else listening) to re-read suggestions and the policy.
+  public func noteChange() {
+    changes.send()
+  }
+
+  /// "Check now": reads every enabled source right now, ignoring intervals and backoff.
+  /// Paused or switched off, it returns at once with `active == false`. It first reconciles
+  /// Auto-Tap so freshly discovered sources have watchers, then runs a forced cycle through
+  /// the scheduler, waiting for a background tick already in flight rather than skipping.
+  @discardableResult
+  public func checkNow() async -> ProactiveCycleReport {
+    let now = clock()
+    guard await policy.policy.isActive(at: now) else {
+      let report = ProactiveCycleReport(ranAt: now, active: false, checkedAt: now)
+      lastCycle = report
+      noteChange()
+      return report
+    }
+    // One budget for the whole click. Auto-Tap's look at new MCP servers gets part of it; a
+    // look still running when that runs out is cancelled (and records nothing), and the
+    // watchers it already knows are read with what is left.
+    let budget = checkNowDeadline
+    let started = ContinuousClock.now
+    let reconcile = Task { await self.reconcileAutoTap() }
+    if !(await ProactiveDeadline.wait(for: reconcile, deadline: budget * 0.4)) {
+      reconcile.cancel()
+    }
+    let remaining: @Sendable () -> Duration = {
+      max(budget - (ContinuousClock.now - started), .milliseconds(200))
+    }
+    let report: ProactiveCycleReport
+    if let scheduler {
+      // A background tick in flight is waited for, but only for half of what is left; then it
+      // is cancelled, since this click re-reads every source anyway.
+      report = await scheduler.runExclusive(preemptAfter: remaining() / 2) { [weak self] in
+        guard let self else { return ProactiveCycleReport(ranAt: now, active: false) }
+        return await self.runCycle(forceAll: true, deadline: remaining())
+      }
+    } else {
+      report = await runCycle(forceAll: true, deadline: remaining())
+    }
+    noteChange()
+    return report
+  }
 
   /// What reads connected integrations. Tests swap in a fake; the live one is read-only.
   public var connectorReader: any ProactiveConnectorReader {
@@ -104,6 +202,8 @@ public final class ProactiveRuntime {
   @discardableResult
   public func reconcileAutoTap() async -> ProactiveAutoTapReport {
     guard let services else { return ProactiveAutoTapReport() }
+    // Look at new or changed MCP servers first (schemas only), so feeds start watching.
+    await services.refreshProactiveMCPCatalog()
     let inventory = await services.proactiveAutoTapInventory(reader: readerBox)
     let report = await autoTap.reconcile(inventory, now: clock())
     lastAutoTap = report
@@ -117,6 +217,20 @@ public final class ProactiveRuntime {
   public func setSourceWatching(_ key: String, watching: Bool) async throws
     -> ProactiveWatchPolicy
   {
+    // Under Auto-Tap's lock: a reconcile already running finishes first, and one that starts
+    // now reads this change. Neither can write a stale view of the policy over it.
+    let updated = try await applySourceWatching(key, watching: watching)
+    if watching { await reconcileAutoTap() }
+    noteChange()
+    return updated
+  }
+
+  private func applySourceWatching(_ key: String, watching: Bool) async throws
+    -> ProactiveWatchPolicy
+  {
+    let lock = autoTap.mutationLock
+    await lock.acquire()
+    defer { lock.release() }
     let updated = try await policy.update { $0.setWatching(key, watching) }
     guard let services else { return updated }
     for watcher in await services.proactiveWatchers.watchers
@@ -126,7 +240,6 @@ public final class ProactiveRuntime {
         _ = try? await services.proactiveWatchers.update(id: watcher.id) { $0.enabled = enable }
       }
     }
-    if watching { await reconcileAutoTap() }
     return updated
   }
 
@@ -144,7 +257,7 @@ public final class ProactiveRuntime {
   func startBackground(interval: Duration) {
     guard scheduler == nil else { return }
     let scheduler = ProactiveScheduler(interval: interval) { [weak self] in
-      await self?.runCycle()
+      await self?.runScheduledTick()
     }
     self.scheduler = scheduler
     observeSleepAndWake()
@@ -180,29 +293,86 @@ public final class ProactiveRuntime {
     observers.removeAll()
   }
 
-  /// Checks every due watcher and turns what is new into suggestions (and urgent pushes).
+  /// Checks every due watcher (every enabled one with `forceAll`) and turns what is new into
+  /// suggestions (and urgent pushes).
   @discardableResult
-  public func runCycle() async -> ProactiveCycleReport {
+  public func runCycle(
+    forceAll: Bool = false, options: ProactiveSchedulingOptions = .exact, deadline: Duration? = nil
+  ) async -> ProactiveCycleReport {
     let now = clock()
-    let signals = await engine.runDueWatchers(now: now)
-    let report = await process(signals, now: now)
+    // Switched off or snoozed: nothing is polled, so nothing is spent.
+    guard await policy.policy.isActive(at: now) else {
+      let report = ProactiveCycleReport(ranAt: now, active: false, checkedAt: now)
+      lastCycle = report
+      return report
+    }
+    var pruned = 0
+    if let services { pruned = (try? await services.proactiveSuggestions.pruneExpired(now: now)) ?? 0 }
+    let run = await engine.runWatchersDetailed(
+      now: now, forceAll: forceAll, options: options, deadline: deadline)
+    // Turned off, snoozed or a source opted out while the reads were in flight: what they
+    // found must not reach Home, the Brain or a push.
+    let live = await stillWatched(run.signals, now: now)
+    var report = await process(live, now: now)
+    report.active = run.active
+    report.watchersChecked = run.checkedCount
+    report.watchersFailed = run.failedCount
+    report.watchersSkipped = run.skippedCount
+    report.timedOut = run.timedOut
+    report.checkedAt = now
     lastCycle = report
+    if pruned > 0 || report.suggestionsAdded > 0 || report.merged > 0 || run.failedCount > 0 {
+      noteChange()
+    }
     return report
+  }
+
+  /// One background tick: nothing while the Mac sleeps or is critically hot; otherwise the
+  /// due watchers, at most `maxScheduledPerTick` of them (longest overdue first), with
+  /// jittered intervals that double in Low Power Mode or when the Mac is warm.
+  @discardableResult
+  public func runScheduledTick() async -> ProactiveCycleReport {
+    let now = clock()
+    let power = powerState()
+    if isSystemAsleep || power.skipsBackgroundTicks {
+      var report = ProactiveCycleReport(ranAt: now, checkedAt: now)
+      report.skippedReason = isSystemAsleep ? "asleep" : "thermal"
+      lastCycle = report
+      return report
+    }
+    return await runCycle(options: .background(power), deadline: backgroundTickDeadline)
+  }
+
+  /// The signals whose watcher still exists, is on and is still watched by the person, with
+  /// Proactive itself still on and not snoozed. Empty otherwise.
+  func stillWatched(_ signals: [ProactiveSignal], now: Date) async -> [ProactiveSignal] {
+    guard !signals.isEmpty, let services else { return signals }
+    let current = await policy.policy
+    guard current.isActive(at: now) else { return [] }
+    let live = Set(
+      await services.proactiveWatchers.watchers
+        .filter { $0.enabled && current.isWatching(ProactiveSourceKey.keys(for: $0)) }
+        .map(\.id))
+    return signals.filter { live.contains($0.watcherID) }
   }
 
   /// The Mac is going to sleep: remember when the person left.
   public func systemWillSleep(at date: Date? = nil) {
     awaySince = date ?? clock()
+    isSystemAsleep = true
   }
 
   /// The Mac woke: offer a catch-up when the person was away long enough.
   @discardableResult
   public func systemDidWake(at date: Date? = nil) async -> ProactiveCycleReport? {
     let returnedAt = date ?? clock()
+    isSystemAsleep = false
     guard let away = awaySince else { return nil }
     awaySince = nil
     let signals = await engine.recordReturn(awaySince: away, returnedAt: returnedAt)
-    return await process(signals, now: returnedAt)
+    let report = await process(signals, now: returnedAt)
+    if report.suggestionsAdded > 0 || report.merged > 0 { noteChange() }
+    return report
   }
 
   /// Signals → (learning gate) → project digests → suggestions → pushes and Brain pulse.
@@ -211,9 +381,14 @@ public final class ProactiveRuntime {
     guard let services, !signals.isEmpty else { return report }
     let store = services.proactiveSuggestions
     let projects = await services.proactiveProjectRefs()
+    // Defense in depth: checkers already drop noise, but nothing external reaches Home or the
+    // Brain without passing the person's noise rules here too.
+    let noise = ProactiveNoiseFilter(policy: await policy.policy.noise)
     var kept: [ProactiveSignal] = []
     for signal in synthesizer.attribute(signals, projects: projects) {
-      if await learning.shouldSuppress(signal) {
+      if noise.verdict(signal) != nil {
+        report.filteredNoise += 1
+      } else if await learning.shouldSuppress(signal) {
         report.suppressed += 1
       } else {
         kept.append(signal)
@@ -233,6 +408,26 @@ public final class ProactiveRuntime {
         groups.append((signal.projectID, signal.projectName, [signal]))
       }
     }
+    // A burst of loose updates (no project) is capped: the most urgent keep their own card,
+    // the rest share one "more updates" card.
+    var overflow: [ProactiveSignal] = []
+    let loose = groups.indices.filter { groups[$0].projectID == nil }
+    if loose.count > Self.maxLooseSuggestionsPerCycle {
+      let ranked = loose.sorted { lhs, rhs in
+        let left = groups[lhs].signals[0]
+        let right = groups[rhs].signals[0]
+        return left.urgency == right.urgency ? lhs < rhs : left.urgency > right.urgency
+      }
+      let folded = Set(ranked.dropFirst(Self.maxLooseSuggestionsPerCycle - 1))
+      overflow = folded.sorted().flatMap { groups[$0].signals }
+      groups = groups.indices.filter { !folded.contains($0) }.map { groups[$0] }
+      report.foldedUpdates = overflow.count
+    }
+    var overflowSuggestion: ProactiveSuggestion?
+    if !overflow.isEmpty {
+      overflowSuggestion = await foldedSuggestion(overflow, now: now)
+      if overflowSuggestion != nil { groups.append((nil, nil, overflow)) }
+    }
     for group in groups {
       var combined = group.signals
       var replacing: ProactiveSuggestion?
@@ -244,9 +439,12 @@ public final class ProactiveRuntime {
         combined = prior.filter { !fresh.contains($0.fingerprint) } + combined
         replacing = pending
       }
+      let isOverflow = group.projectID == nil && group.signals.count > 1
       guard
-        var suggestion = await synthesizer.suggestion(
-          for: combined, projectID: group.projectID, projectName: group.name, now: now)
+        var suggestion = isOverflow
+          ? overflowSuggestion
+          : await synthesizer.suggestion(
+            for: combined, projectID: group.projectID, projectName: group.name, now: now)
       else { continue }
       suggestion.confidenceScore = await learning.score(suggestion, signals: combined)
       let outcome: ProactiveSuggestionStore.Outcome
@@ -283,22 +481,47 @@ public final class ProactiveRuntime {
         default: break
         }
       }
-      // Corroborated project activity (or anything from outside the Mac) goes to the Brain as
-      // a proposed observation.
+      // Only reinforced, substantive project activity becomes a (proposed, expiring) Brain
+      // note; the Durable Signal Gate in `observe` decides. Everything else stays in the feed.
       if let projectID = group.projectID, let name = group.name,
-        combined.count > 1 || group.signals.contains(where: \.isExternal),
+        ProactiveDurableSignalGate.admits(combined),
         let brain = try? services.brainForProject(
           ConversationProjectContext(projectID: projectID, name: name))
       {
         if await learning.observe(
           projectID: projectID, projectName: name, signals: group.signals, approved: false,
-          brain: brain, now: now) != nil
+          brain: brain, corroborating: combined, suggestionID: added.id, now: now) != nil
         {
           report.brainObservations += 1
         }
       }
     }
     return report
+  }
+
+  /// One card for the loose updates past the per-cycle cap: the most urgent one leads, the
+  /// rest are listed as evidence, and its identity is the set of updates it holds.
+  func foldedSuggestion(_ signals: [ProactiveSignal], now: Date) async -> ProactiveSuggestion? {
+    let ordered = signals.sorted { $0.urgency > $1.urgency }
+    guard let lead = ordered.first,
+      var card = await synthesizer.suggestion(
+        for: [lead], projectID: nil, projectName: nil, now: now)
+    else { return nil }
+    let sources = ordered.map { $0.metadata["source"] ?? $0.sourceConnector ?? "Otto" }
+      .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+    let named = sources.prefix(3).joined(separator: ", ") + (sources.count > 3 ? " and more" : "")
+    card.title = ProactiveSanitizer.clean(
+      "\(ordered.count) more updates from \(named)", limit: 160)
+    card.reason = ProactiveSanitizer.redact(
+      "Otto grouped \(ordered.count) updates so they don’t crowd New updates. "
+        + ordered.prefix(4).map(ProactiveSynthesizer.evidenceLine(for:)).joined(separator: " · "))
+    card.evidence = ordered.prefix(ProactiveSynthesizer.maxEvidence).map(
+      ProactiveSynthesizer.evidenceLine(for:))
+    card.relatedSignalIDs = ordered.map(\.id)
+    card.signalFingerprint =
+      "proactive:folded:" + (ProactiveWatcherEngine.digest(ordered.map(\.fingerprint)) ?? "none")
+    card.urgency = lead.urgency
+    return card
   }
 
   func offerPush(for suggestion: ProactiveSuggestion, keys: [String], now: Date) async

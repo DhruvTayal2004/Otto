@@ -95,13 +95,20 @@ public struct ProactiveWatcherConfig: Codable, Sendable, Equatable {
   /// Set on watchers Auto-Tap created: the source they watch, e.g. `git:/path` or
   /// `connector:gmail:<id>`. Reconciling matches on it, so it never creates a second one.
   public var sourceKey: String?
+  /// MCP polls: only items matching this count as new.
+  public var itemFilter: ProactiveMCPItemFilter?
+  /// MCP polls (v2.2): list containers (channels, teams…) first, then read each one.
+  public var containerStep: ProactiveMCPContainerStep?
 
   public init(
     target: String? = nil, thresholdPercent: Double? = nil, staleAfterHours: Double? = nil,
     dirtyFileThreshold: Int? = nil, unpushedCommitThreshold: Int? = nil,
     minAwayMinutes: Double? = nil, connectorID: String? = nil, toolName: String? = nil,
-    toolArguments: [String: String]? = nil, sourceKey: String? = nil
+    toolArguments: [String: String]? = nil, sourceKey: String? = nil,
+    itemFilter: ProactiveMCPItemFilter? = nil, containerStep: ProactiveMCPContainerStep? = nil
   ) {
+    self.itemFilter = itemFilter
+    self.containerStep = containerStep
     self.target = target
     self.thresholdPercent = thresholdPercent
     self.staleAfterHours = staleAfterHours
@@ -436,6 +443,13 @@ public struct ProactiveRoutineBlueprint: Codable, Sendable, Equatable {
 
 /// What Otto may watch on its own, persisted to `.otto/proactive/policy.json`. A source the
 /// person turns off stays off: Auto-Tap never re-enables it, only the person can.
+///
+/// v2.1: local sources (Git, Home cards, return-from-away) are watched by default. A global
+/// switch and a snooze stop every watcher. Nothing in here is a credential.
+///
+/// v2.2: external feed sources (Gmail, Calendar, and MCP servers Otto recognises as feeds) are
+/// watched by default too, unless the person turned them off. Turning one off is permanent:
+/// only the person can turn it back on.
 public struct ProactiveWatchPolicy: Codable, Sendable, Equatable {
   public var schemaVersion: Int
   /// Auto-Tap creates watchers for projects and connections without being asked.
@@ -447,22 +461,42 @@ public struct ProactiveWatchPolicy: Codable, Sendable, Equatable {
   public var quietHours: QuietHoursPolicy
   /// Urgent pushes per day; the rest wait on Home.
   public var maxDailyPushes: Int
+  /// The global switch: off means no watcher runs at all.
+  public var proactiveEnabled: Bool
+  /// Snooze: no watcher runs before this moment.
+  public var pausedUntil: Date?
+  /// What counts as noise, dropped before Home or the Brain sees it.
+  public var noise: ProactiveNoisePolicy
+  /// How each opted-in MCP server is read, keyed by source key (`mcp:<server>`). Tool names
+  /// and plain arguments only: the server's command, URL and credentials are never stored.
+  public var mcpRecipes: [String: ProactiveMCPPollRecipe]
+  /// v2.2: external feed sources are watched without an explicit opt-in. A source the person
+  /// turned off stays off whatever this says.
+  public var feedSourcesOnByDefault: Bool
 
   public init(
     autoTapEnabled: Bool = true, enabledSources: [String] = [], disabledSources: [String] = [],
-    quietHours: QuietHoursPolicy = .proactiveDefault, maxDailyPushes: Int = 5
+    quietHours: QuietHoursPolicy = .proactiveDefault, maxDailyPushes: Int = 5,
+    proactiveEnabled: Bool = true, pausedUntil: Date? = nil,
+    noise: ProactiveNoisePolicy = .default, mcpRecipes: [String: ProactiveMCPPollRecipe] = [:],
+    feedSourcesOnByDefault: Bool = true
   ) {
-    schemaVersion = 1
+    schemaVersion = 3
+    self.feedSourcesOnByDefault = feedSourcesOnByDefault
     self.autoTapEnabled = autoTapEnabled
     self.enabledSources = enabledSources
     self.disabledSources = disabledSources
     self.quietHours = quietHours
     self.maxDailyPushes = max(maxDailyPushes, 0)
+    self.proactiveEnabled = proactiveEnabled
+    self.pausedUntil = pausedUntil
+    self.noise = noise
+    self.mcpRecipes = mcpRecipes
   }
 
   private enum CodingKeys: String, CodingKey {
     case schemaVersion, autoTapEnabled, enabledSources, disabledSources, quietHours
-    case maxDailyPushes
+    case maxDailyPushes, proactiveEnabled, pausedUntil, noise, mcpRecipes, feedSourcesOnByDefault
   }
 
   public init(from decoder: Decoder) throws {
@@ -474,6 +508,20 @@ public struct ProactiveWatchPolicy: Codable, Sendable, Equatable {
     quietHours =
       try values.decodeIfPresent(QuietHoursPolicy.self, forKey: .quietHours) ?? .proactiveDefault
     maxDailyPushes = max(try values.decodeIfPresent(Int.self, forKey: .maxDailyPushes) ?? 5, 0)
+    proactiveEnabled = try values.decodeIfPresent(Bool.self, forKey: .proactiveEnabled) ?? true
+    pausedUntil = try values.decodeIfPresent(Date.self, forKey: .pausedUntil)
+    noise = try values.decodeIfPresent(ProactiveNoisePolicy.self, forKey: .noise) ?? .default
+    mcpRecipes =
+      try values.decodeIfPresent([String: ProactiveMCPPollRecipe].self, forKey: .mcpRecipes) ?? [:]
+    feedSourcesOnByDefault =
+      try values.decodeIfPresent(Bool.self, forKey: .feedSourcesOnByDefault) ?? true
+  }
+
+  /// Whether watchers may run at `date`: the global switch is on and no snooze is active.
+  public func isActive(at date: Date) -> Bool {
+    guard proactiveEnabled else { return false }
+    if let pausedUntil, pausedUntil > date { return false }
+    return true
   }
 
   /// False when the person turned off any of `keys` (a source, its project or its connector).
@@ -481,10 +529,24 @@ public struct ProactiveWatchPolicy: Codable, Sendable, Equatable {
     !keys.contains { disabledSources.contains($0) }
   }
 
-  /// Whether Auto-Tap may create a watcher for `keys` that does not exist yet.
-  public func mayAutoTap(_ keys: [String]) -> Bool {
+  /// Whether the person turned on any of `keys` themselves.
+  public func isExplicitlyEnabled(_ keys: [String]) -> Bool {
+    keys.contains { enabledSources.contains($0) }
+  }
+
+  /// Whether Auto-Tap may create a watcher for `keys` that does not exist yet. An opt-in
+  /// (external) source needs the person's explicit yes; Auto-Tap alone is never enough.
+  public func mayAutoTap(_ keys: [String], optIn: Bool = false) -> Bool {
     guard isWatching(keys) else { return false }
-    return autoTapEnabled || keys.contains { enabledSources.contains($0) }
+    if optIn { return isExplicitlyEnabled(keys) }
+    return autoTapEnabled || isExplicitlyEnabled(keys)
+  }
+
+  /// Whether an external source (mail, calendar, an MCP feed) may be read: the person turned
+  /// it on, or feeds are on by default and Auto-Tap is on. Never true for a source the person
+  /// turned off; check `isWatching` too.
+  public func allowsExternal(_ ownKeys: [String]) -> Bool {
+    isExplicitlyEnabled(ownKeys) || (feedSourcesOnByDefault && autoTapEnabled)
   }
 
   public mutating func setWatching(_ key: String, _ watching: Bool) {
@@ -498,6 +560,172 @@ public struct ProactiveWatchPolicy: Codable, Sendable, Equatable {
   public static let `default` = ProactiveWatchPolicy()
 }
 
+// MARK: - Noise (v2.1)
+
+/// What Otto drops before it reaches Home or the Project Brain. Built-in rules (no-reply
+/// senders, bots, newsletters, "ok"/"thanks"/emoji-only chatter) always apply; these lists add
+/// to them.
+public struct ProactiveNoisePolicy: Codable, Sendable, Equatable {
+  /// Addresses, names or fragments, e.g. `alerts@acme.com` or `standup-bot`.
+  public var ignoredSenders: [String]
+  /// Channel names or ids, with or without `#`.
+  public var ignoredChannels: [String]
+  /// Words or phrases; any item containing one is dropped.
+  public var ignoredKeywords: [String]
+  public var dropBotMessages: Bool
+  public var dropNewsletters: Bool
+
+  public init(
+    ignoredSenders: [String] = [], ignoredChannels: [String] = [], ignoredKeywords: [String] = [],
+    dropBotMessages: Bool = true, dropNewsletters: Bool = true
+  ) {
+    self.ignoredSenders = ignoredSenders
+    self.ignoredChannels = ignoredChannels
+    self.ignoredKeywords = ignoredKeywords
+    self.dropBotMessages = dropBotMessages
+    self.dropNewsletters = dropNewsletters
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case ignoredSenders, ignoredChannels, ignoredKeywords, dropBotMessages, dropNewsletters
+  }
+
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    ignoredSenders = try values.decodeIfPresent([String].self, forKey: .ignoredSenders) ?? []
+    ignoredChannels = try values.decodeIfPresent([String].self, forKey: .ignoredChannels) ?? []
+    ignoredKeywords = try values.decodeIfPresent([String].self, forKey: .ignoredKeywords) ?? []
+    dropBotMessages = try values.decodeIfPresent(Bool.self, forKey: .dropBotMessages) ?? true
+    dropNewsletters = try values.decodeIfPresent(Bool.self, forKey: .dropNewsletters) ?? true
+  }
+
+  public static let `default` = ProactiveNoisePolicy()
+}
+
+// MARK: - MCP poll recipes (v2.1)
+
+/// Narrows what an MCP poll counts as new, e.g. one channel.
+public struct ProactiveMCPItemFilter: Codable, Sendable, Equatable {
+  public var channel: String?
+  public var containsText: String?
+
+  public init(channel: String? = nil, containsText: String? = nil) {
+    self.channel = channel
+    self.containsText = containsText
+  }
+}
+
+/// How Otto reads one MCP server: which read-only tool, with which plain arguments. The
+/// server's transport (and any credential in it) is resolved from the person's own
+/// configuration at poll time and is never part of a recipe.
+public struct ProactiveMCPPollRecipe: Codable, Sendable, Equatable {
+  /// The server's name as configured, e.g. `discord`.
+  public var serverName: String
+  public var toolName: String
+  public var arguments: [String: String]
+  public var filter: ProactiveMCPItemFilter?
+  /// Seconds between polls; nil uses ten minutes.
+  public var intervalSeconds: TimeInterval?
+  /// v2.2: a read-only listing of containers (channels, teams…) to read the feed tool in.
+  public var container: ProactiveMCPContainerStep?
+
+  public init(
+    serverName: String, toolName: String, arguments: [String: String] = [:],
+    filter: ProactiveMCPItemFilter? = nil, intervalSeconds: TimeInterval? = nil,
+    container: ProactiveMCPContainerStep? = nil
+  ) {
+    self.container = container
+    self.serverName = serverName
+    self.toolName = toolName
+    self.arguments = arguments
+    self.filter = filter
+    self.intervalSeconds = intervalSeconds
+  }
+
+  public var sourceKey: String { ProactiveSourceKey.mcp(serverName) }
+}
+
+/// The first step of a two-step poll (v2.2): a read-only tool that lists containers, such as
+/// Slack channels or Linear teams. Otto reads the feed tool once in each of the first few
+/// active, non-archived containers, filling `idArgument` with the container's id.
+public struct ProactiveMCPContainerStep: Codable, Sendable, Equatable {
+  public var toolName: String
+  public var arguments: [String: String]
+  /// The feed tool's argument that takes the container id, e.g. `channel_id`.
+  public var idArgument: String
+  /// How many containers to read per poll; nil uses the default (4).
+  public var maxContainers: Int?
+
+  public init(
+    toolName: String, arguments: [String: String] = [:], idArgument: String,
+    maxContainers: Int? = nil
+  ) {
+    self.toolName = toolName
+    self.arguments = arguments
+    self.idArgument = idArgument
+    self.maxContainers = maxContainers
+  }
+}
+
+// MARK: - Source status (v2.1)
+
+public enum ProactiveSourceCategory: String, Codable, Sendable, CaseIterable {
+  /// On this Mac: Git checkouts, Home cards, returning from away. Watched by default.
+  case local
+  /// A project's GitHub repository, read with the person's own `gh`.
+  case project
+  /// Mail, calendar and MCP servers. Feeds are watched by default (v2.2) until turned off.
+  case external
+}
+
+public enum ProactiveSourceState: String, Codable, Sendable, CaseIterable {
+  case enabled
+  /// External and not turned on yet; one tap away.
+  case availableForOptIn
+  /// The person turned it off. Otto never turns it back on by itself.
+  case disabledByUser
+  /// Otto cannot read it (no transport, unsupported, restricted to bots).
+  case unavailable
+  /// v2.2: a tool rather than a feed (a code runner, a docs search…): nothing to watch.
+  case notAFeed
+}
+
+/// One row of "What Otto watches": safe to show and to log (no addresses or credentials).
+public struct ProactiveSourceStatus: Codable, Sendable, Equatable, Identifiable {
+  public var sourceKey: String
+  public var name: String
+  /// git, github, home, wake, gmail, calendar, mcp, token…
+  public var kind: String
+  public var category: ProactiveSourceCategory
+  public var state: ProactiveSourceState
+  /// For MCP servers: where the configuration came from (otto, claudeCode, codex, cursor).
+  public var origin: String?
+  /// For MCP servers: the tool Otto reads with, once chosen.
+  public var toolName: String?
+  public var lastCheckedAt: Date?
+  public var lastError: String?
+  public var note: String?
+
+  public var id: String { sourceKey }
+
+  public init(
+    sourceKey: String, name: String, kind: String, category: ProactiveSourceCategory,
+    state: ProactiveSourceState, origin: String? = nil, toolName: String? = nil,
+    lastCheckedAt: Date? = nil, lastError: String? = nil, note: String? = nil
+  ) {
+    self.sourceKey = sourceKey
+    self.name = name
+    self.kind = kind
+    self.category = category
+    self.state = state
+    self.origin = origin
+    self.toolName = toolName
+    self.lastCheckedAt = lastCheckedAt
+    self.lastError = lastError
+    self.note = note
+  }
+}
+
 /// Source identities shared by the policy, Auto-Tap and the tools.
 public enum ProactiveSourceKey {
   public static let wake = "wake"
@@ -508,13 +736,44 @@ public enum ProactiveSourceKey {
   public static func github(_ slug: String) -> String { "github:\(slug.lowercased())" }
   public static func home(_ cardID: UUID) -> String { "home:\(cardID.uuidString.lowercased())" }
   public static func connector(_ id: String) -> String { "connector:\(id)" }
+  /// An MCP server, by its configured name: `mcp:discord`.
+  public static func mcp(_ serverName: String) -> String {
+    "mcp:" + normalizedServerName(serverName)
+  }
+
+  /// Lowercased, with anything but letters, digits, `-` and `_` turned into `-`.
+  public static func normalizedServerName(_ name: String) -> String {
+    let lowered = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var output = ""
+    for character in lowered.prefix(80) {
+      output.append(
+        character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == "_")
+          ? character : "-")
+    }
+    return output
+  }
+
+  /// External sources (mail, calendar, MCP servers). Only the person can turn one back on
+  /// after turning it off, and agents can never force one on.
+  public static func requiresOptIn(_ key: String) -> Bool {
+    key.hasPrefix("connector:") || key.hasPrefix("mcp:")
+  }
+
+  public static func category(of key: String) -> ProactiveSourceCategory {
+    if requiresOptIn(key) { return .external }
+    if key.hasPrefix("github:") { return .project }
+    return .local
+  }
 
   /// Every key that can switch `watcher` off: its own source, its project and its connector.
   public static func keys(for watcher: ProactiveWatcher) -> [String] {
     var keys: [String] = []
     if let key = watcher.config.sourceKey { keys.append(key) }
     if let projectID = watcher.projectID { keys.append(project(projectID)) }
-    if let connectorID = watcher.config.connectorID { keys.append(connector(connectorID)) }
+    if let connectorID = watcher.config.connectorID {
+      keys.append(connector(connectorID))
+      if connectorID.hasPrefix("mcp:"), !keys.contains(connectorID) { keys.append(connectorID) }
+    }
     if watcher.kind == .macWake { keys.append(wake) }
     return keys
   }

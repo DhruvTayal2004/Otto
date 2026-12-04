@@ -50,21 +50,20 @@ public actor ProactiveSuggestionStore {
   public private(set) var persistenceError: String?
   private let fileURL: URL
 
+  /// Raw activity (resolved suggestions and recorded signals) is ephemeral: kept 7 days.
+  public static let activityTTL: TimeInterval = 7 * 24 * 60 * 60
+
   public init(
     workspacePath: String, cooldown: TimeInterval = 24 * 60 * 60,
-    retention: TimeInterval = 30 * 24 * 60 * 60
+    retention: TimeInterval = ProactiveSuggestionStore.activityTTL
   ) {
     fileURL = Self.fileURL(workspacePath: workspacePath)
     self.cooldown = cooldown
     self.retention = retention
-    do {
-      if let saved = try WorkspaceJSONFile.load(
-        State.self, from: fileURL, fileManager: .default)
-      {
-        state = saved
-      }
-    } catch {
-      persistenceError = error.localizedDescription
+    // A damaged file is set aside and the last good copy (with the person's "Not useful"
+    // rules) used instead; suggestions never stop for good.
+    if let saved = WorkspaceJSONFile.loadRecovering(State.self, from: fileURL, fileManager: .default) {
+      state = saved
     }
   }
 
@@ -285,6 +284,15 @@ public actor ProactiveSuggestionStore {
         && now.timeIntervalSince($0.resolvedAt ?? $0.createdAt) > retention
     }
     changed += before - next.suggestions.count
+    // Raw signals past the TTL go too; only the Brain keeps anything longer, and only what
+    // passed its gate.
+    if let signals = next.signals {
+      let kept = signals.filter { now.timeIntervalSince($0.detectedAt) < retention }
+      if kept.count != signals.count {
+        next.signals = kept
+        changed += signals.count - kept.count
+      }
+    }
     if changed > 0 { try persist(next) }
     return changed
   }
@@ -328,10 +336,10 @@ public actor ProactiveSuggestionStore {
   }
 
   private func persist(_ next: State) throws {
-    if let persistenceError { throw StoreError.unavailable(persistenceError) }
     do {
-      try WorkspaceJSONFile.save(next, to: fileURL, fileManager: .default)
+      try WorkspaceJSONFile.saveKeepingBackup(next, to: fileURL, fileManager: .default)
       state = next
+      persistenceError = nil
     } catch {
       persistenceError = error.localizedDescription
       throw StoreError.unavailable(error.localizedDescription)

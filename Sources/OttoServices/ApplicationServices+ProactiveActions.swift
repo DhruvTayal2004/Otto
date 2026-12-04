@@ -57,6 +57,7 @@ extension ApplicationServices {
   {
     let store = proactiveSuggestions
     let suggestion = try await store.accept(id: id, now: now)
+    defer { proactive.noteChange() }
     let signals = await store.signals(ids: suggestion.relatedSignalIDs)
     let runtime = proactive
     await runtime.learning.record(
@@ -66,7 +67,7 @@ extension ApplicationServices {
     {
       await runtime.learning.observe(
         projectID: projectID, projectName: name, signals: signals, approved: true, brain: brain,
-        now: now)
+        suggestionID: suggestion.id, now: now)
     }
     switch suggestion.proposedAction {
     case .openURL(let url):
@@ -89,7 +90,9 @@ extension ApplicationServices {
   }
 
   /// "Not useful": dismisses it, damps similar signals, and with `suppressSimilar` writes a
-  /// rule so matching suggestions are not raised again.
+  /// rule so matching suggestions are not raised again and archives the project pulse it fed,
+  /// as long as that pulse is still Otto's unconfirmed `.proposed` note. A pulse the person
+  /// confirmed is never touched.
   @discardableResult
   public func dismissProactiveSuggestion(
     id: UUID, suppressSimilar: Bool = true, keyword: String? = nil, now: Date = .now
@@ -101,8 +104,15 @@ extension ApplicationServices {
     let signals = await store.signals(ids: suggestion.relatedSignalIDs)
     let rule = try await store.dismiss(
       id: id, suppressSimilar: suppressSimilar, keyword: keyword, now: now)
+    defer { proactive.noteChange() }
     await proactive.learning.record(
       .dismissed, keys: ProactiveLearningLoop.keys(for: suggestion, signals: signals), now: now)
+    if suppressSimilar, let projectID = suggestion.projectID, let name = suggestion.projectName,
+      let brain = try? brainForProject(ConversationProjectContext(projectID: projectID, name: name))
+    {
+      await proactive.learning.retractPulse(
+        projectID: projectID, suggestionID: suggestion.id, signals: signals, brain: brain)
+    }
     return rule
   }
 
@@ -117,6 +127,7 @@ extension ApplicationServices {
       throw ProactiveSuggestionStore.StoreError.unknownSuggestion
     }
     let blueprint = try await store.promoteToRoutineBlueprint(id: id, now: now)
+    defer { proactive.noteChange() }
     let signals = await store.signals(ids: suggestion.relatedSignalIDs)
     let target: RoutineTarget =
       blueprint.agent.flatMap { name in

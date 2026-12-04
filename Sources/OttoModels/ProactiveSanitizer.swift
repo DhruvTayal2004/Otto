@@ -21,6 +21,8 @@ public enum ProactiveSanitizer {
     #"\bsk-[A-Za-z0-9_-]{20,}"#,
     #"\bAIza[0-9A-Za-z_-]{30,}"#,
     #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"#,
+    // Credentials inside a URL: `postgres://user:pass@host`, `https://token@github.com`.
+    #"(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/?#@:]+(:[^\s/?#@]*)?@"#,
     #"(?i)\b(password|passwd|pwd|api[_-]?key|secret|token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*["']?[^\s"',;]+"#,
     // Long opaque strings: session cookies and keys pasted without a label. Slashes end a
     // match so long file paths survive.

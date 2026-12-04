@@ -275,7 +275,7 @@ final class FakeBotAPI: @unchecked Sendable {
     """
 }
 
-final class FakeBotAPIProtocol: URLProtocol, @unchecked Sendable {
+final class FakeBotAPIProtocol: URLProtocol {
   private let lock = NSLock()
   private var stopped = false
 
@@ -289,7 +289,9 @@ final class FakeBotAPIProtocol: URLProtocol, @unchecked Sendable {
     if request.url?.path.hasSuffix("/getUpdates") == true,
       FakeBotAPI.current?.hasPendingUpdates == false
     {
-      DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { [self] in respond() }
+      // URLProtocol is not Sendable; the delayed answer only calls back into this loader.
+      nonisolated(unsafe) let loader = self
+      DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { loader.respond() }
       return
     }
     respond()

@@ -182,10 +182,25 @@ public struct HarnessLocalTools: HarnessToolExecutor {
 
   /// The real location a path refers to: `..` folded and every symlink in its existing ancestors
   /// resolved, so a link inside the workspace cannot point a write outside it.
-  static func canonical(_ url: URL) -> URL {
+  static func canonical(_ url: URL, depth: Int = 0) -> URL {
     var existing = url.standardizedFileURL
     var remainder: [String] = []
     while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+      // A dangling link is not a new name: it points somewhere (perhaps outside the
+      // workspace), so judge it by its destination.
+      if depth < 16,
+        let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: existing.path)
+      {
+        let target =
+          destination.hasPrefix("/")
+          ? URL(fileURLWithPath: destination)
+          : existing.deletingLastPathComponent().appending(path: destination)
+        var resolved = canonical(target, depth: depth + 1).path
+        for component in remainder {
+          resolved += (resolved.hasSuffix("/") ? "" : "/") + component
+        }
+        return URL(fileURLWithPath: resolved)
+      }
       remainder.insert(existing.lastPathComponent, at: 0)
       existing = existing.deletingLastPathComponent()
     }

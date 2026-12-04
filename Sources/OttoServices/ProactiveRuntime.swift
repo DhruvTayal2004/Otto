@@ -7,7 +7,8 @@ import OttoModels
 // MARK: - Scheduler
 
 /// Runs `tick` every `interval`, never two at once. A tick still running when the next one is
-/// due is skipped, not queued, so a slow `gh` call can never pile up work. Nothing runs until
+/// due is skipped, not queued, so a slow `gh` call can never pile up work. `runExclusive`
+/// (manual "Check now") waits its turn instead of being skipped. Nothing runs until
 /// `start()`; tests drive `fire()` directly.
 public actor ProactiveScheduler {
   public typealias Tick = @Sendable () async -> Void
@@ -16,8 +17,13 @@ public actor ProactiveScheduler {
   private let tick: Tick
   private var task: Task<Void, Never>?
   private var ticking = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  /// The background tick in flight, so exclusive work can cut it short.
+  private var currentTick: Task<Void, Never>?
   public private(set) var completedTicks = 0
   public private(set) var skippedOverlaps = 0
+  /// Background ticks cancelled so a "Check now" could start at once.
+  public private(set) var preemptedTicks = 0
 
   public init(interval: Duration = .seconds(60), tick: @escaping Tick) {
     self.interval = max(interval, .milliseconds(10))
@@ -51,10 +57,67 @@ public actor ProactiveScheduler {
       return false
     }
     ticking = true
-    await tick()
-    ticking = false
+    let tick = tick
+    let running = Task { await tick() }
+    currentTick = running
+    await running.value
+    currentTick = nil
     completedTicks += 1
+    release()
     return true
+  }
+
+  /// Runs `work` exclusively: waits for a tick (or other exclusive work) already in flight to
+  /// finish instead of skipping, and keeps the background timer from starting a tick while it
+  /// runs. "Check now" uses this so a click is never swallowed by a background tick.
+  ///
+  /// With `preemptAfter`, a background tick still in flight after that long is cancelled
+  /// rather than waited for, so "Check now" stays inside its deadline. A cancelled tick stops
+  /// at once: reads it had not finished record nothing and are retried later, and what it did
+  /// finish is still processed.
+  public func runExclusive<T: Sendable>(
+    preemptAfter: Duration? = nil, _ work: @Sendable () async -> T
+  ) async -> T {
+    var timer: Task<Void, Never>?
+    if let preemptAfter, let tick = currentTick {
+      timer = Task { [weak self] in
+        try? await Task.sleep(for: preemptAfter)
+        guard !Task.isCancelled else { return }
+        await self?.preempt(tick)
+      }
+    }
+    await acquire()
+    timer?.cancel()
+    let value = await work()
+    release()
+    return value
+  }
+
+  private func preempt(_ tick: Task<Void, Never>) {
+    guard currentTick == tick, !tick.isCancelled else { return }
+    tick.cancel()
+    preemptedTicks += 1
+  }
+
+  /// Whether a tick or exclusive run is in flight right now.
+  public var isBusy: Bool { ticking }
+
+  private func acquire() async {
+    guard ticking else {
+      ticking = true
+      return
+    }
+    // `release()` hands the slot straight to the oldest waiter, so `ticking` stays true and
+    // no background tick can slip in between.
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  private func release() {
+    if waiters.isEmpty {
+      ticking = false
+    } else {
+      waiters.removeFirst().resume()
+    }
   }
 }
 
@@ -123,7 +186,7 @@ public actor ProactivePushBridge {
     }
     self.deliver = deliver
     if let fileURL,
-      let saved = try? WorkspaceJSONFile.load(Ledger.self, from: fileURL, fileManager: .default)
+      let saved = WorkspaceJSONFile.loadRecovering(Ledger.self, from: fileURL, fileManager: .default)
     {
       ledger = saved
     }
@@ -168,6 +231,6 @@ public actor ProactivePushBridge {
 
   private func save() {
     guard let fileURL else { return }
-    try? WorkspaceJSONFile.save(ledger, to: fileURL, fileManager: .default)
+    try? WorkspaceJSONFile.saveKeepingBackup(ledger, to: fileURL, fileManager: .default)
   }
 }

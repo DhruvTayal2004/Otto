@@ -77,6 +77,14 @@ public struct TelegramOutgoingMedia: Equatable, Sendable {
     ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", "keychains", ".config/gh",
   ]
   static let sensitiveExtensions: Set<String> = ["pem", "key", "p12", "pfx", "keychain-db"]
+  /// Credential files known by name wherever they live.
+  static let sensitiveNames: Set<String> = [
+    ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", "credentials", "credentials.json",
+    "known_hosts", "authorized_keys",
+  ]
+  /// System folders (accounts, password databases, configuration). Checked on the resolved
+  /// path, so `/etc/passwd` is refused whether named directly or through a link.
+  static let sensitivePrefixes = ["/etc/", "/private/etc/", "/private/var/db/", "/var/db/"]
 
   public static func kind(forExtension ext: String) -> Kind {
     let ext = ext.lowercased()
@@ -96,7 +104,9 @@ public struct TelegramOutgoingMedia: Equatable, Sendable {
       lowered.contains("/\($0)/") || lowered.hasSuffix("/\($0)")
     }) || sensitiveExtensions.contains(url.pathExtension.lowercased())
       || name == ".env" || name.hasPrefix(".env.") || name.hasPrefix("id_rsa")
-      || name.hasPrefix("id_ed25519")
+      || name.hasPrefix("id_ed25519") || name.hasPrefix("id_ecdsa") || name.hasPrefix("id_dsa")
+      || sensitiveNames.contains(name)
+      || sensitivePrefixes.contains(where: { lowered.hasPrefix($0) })
     {
       throw ValidationError.sensitiveLocation
     }

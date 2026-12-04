@@ -474,7 +474,7 @@ extension ApplicationServices {
   func proactiveSourceKey(_ raw: String) async throws -> String {
     let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !value.isEmpty else { throw ToolRegistryError.invalidInput("Name the source") }
-    let prefixes = ["project:", "connector:", "github:", "git:", "home:"]
+    let prefixes = ["project:", "connector:", "github:", "git:", "home:", "mcp:"]
     if value == ProactiveSourceKey.wake || prefixes.contains(where: value.hasPrefix) {
       if value.hasPrefix("project:"), let id = UUID(uuidString: String(value.dropFirst(8))) {
         return ProactiveSourceKey.project(id)
@@ -490,7 +490,7 @@ extension ApplicationServices {
     if let connector = connectors.first(where: {
       $0.name.caseInsensitiveCompare(value) == .orderedSame
     }) {
-      return ProactiveSourceKey.connector(connector.id)
+      return connector.kind == "mcp" ? connector.id : ProactiveSourceKey.connector(connector.id)
     }
     throw ToolRegistryError.invalidInput(
       "No project or connection is called \(ProactiveSanitizer.clean(value, limit: 60)). Use proactive.auto_tap_status to see the sources.")
@@ -500,6 +500,11 @@ extension ApplicationServices {
     -> ProactiveSetSourceWatchingOutput
   {
     let key = try await proactiveSourceKey(input.source)
+    // Opting in to someone's mail, calendar or chat is the person's decision, never an agent's.
+    if input.watching, ProactiveSourceKey.requiresOptIn(key) {
+      throw ToolRegistryError.invalidInput(
+        "Only the person can turn on watching an external source. Ask them to turn it on in Otto.")
+    }
     _ = try await proactive.setSourceWatching(key, watching: input.watching)
     let affected = await proactiveWatchers.watchers.filter {
       ProactiveSourceKey.keys(for: $0).contains(key)
@@ -551,9 +556,18 @@ extension ApplicationServices {
   /// each cycle's batch into suggestions, so related signals can be read together.
   public func makeProactiveWatcherEngine(
     runner: any ProactiveCommandRunning = ProcessCommandRunner(),
-    connectorReader: (any ProactiveConnectorReader)? = nil
+    connectorReader: (any ProactiveConnectorReader)? = nil,
+    policy: ProactivePolicyStore? = nil
   ) -> ProactiveWatcherEngine {
     let reader = connectorReader ?? LiveProactiveConnectorReader(services: self)
+    var gate: ProactiveWatcherEngine.ActivityGate?
+    if let policy {
+      gate = { @Sendable now in await policy.policy.isActive(at: now) }
+    }
+    let noise: ConnectorPollWatcherChecker.NoiseProvider = {
+      guard let policy else { return .default }
+      return await policy.policy.noise
+    }
     return ProactiveWatcherEngine(
       store: proactiveWatchers,
       checkers: [
@@ -567,7 +581,7 @@ extension ApplicationServices {
           }
         },
         MacWakeWatcherChecker(),
-        ConnectorPollWatcherChecker(reader: reader),
-      ])
+        ConnectorPollWatcherChecker(reader: reader, noise: noise),
+      ], activityGate: gate)
   }
 }

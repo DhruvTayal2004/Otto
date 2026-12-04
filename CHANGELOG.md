@@ -6,9 +6,30 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
+## 0.2.20 — 2026-12-04
+
+### New
+
+- **Otto watches your work and tells you what needs you.** Home's New updates now include Otto's own suggestions, tagged NEEDS YOU or FYI, drawn from your GitHub issues and pull requests, unpushed Git work, Home cards, Gmail, Calendar and the read-only feeds of your connected MCP servers. Click one to start on it, choose "Always do this" to turn it into a routine, or "Not useful" to hear less like it. The Watching pill opens a list of every source with its own switch, Pause for 2 hours and Check now, which reads every source at once and says what it found. Otto only ever reads: it never runs a tool that changes anything, and a source you turn off stays off. It keeps to three connections at a time, spreads its checks out, slows down in Low Power Mode or when the Mac is hot, and rests while it sleeps.
+- **Agents can message you on Telegram, with pictures and videos.** Agents and automations can now send you a notification that goes to your paired Telegram chat when it is urgent, a Mac notification otherwise, or your Home brief, and can attach an image, video or file. Bot replies that show a local picture or video now send the file instead of a broken path (issues #118 and #134).
+- **Agents know what you have connected.** Every agent now starts knowing whether Telegram is paired, which bots it may use, and which mail, MCP servers and services are connected, so it no longer tells you it cannot reach Telegram (issue #130). Only names and status are shared, never keys.
+- **Answer cards in chat.** Agents can lead a reply with a small card of one to three key figures, each marked good, watch or bad. On Telegram and iMessage the card reads as one plain line. Thanks to Dhruv Tayal (DhruvTayal2004) for PR #143.
+- **Finished steps read as a ticked list.** A finished run of up to six steps shows as "3 steps · all done" with a tick per step. A step that failed and was then worked around is marked "Retried" rather than in red. Thanks to Dhruv Tayal (DhruvTayal2004) for PR #145.
+
+### Improved
+
+- **Automations say why they did not run, and when they are stuck.** An automation without the access it needs is recorded as "Not started" with the reason, instead of waiting on an approval nobody sees. One that waits on an approval for more than 15 minutes is stopped and marked stalled, and Automations shows each one's health.
+- **Every approval names who is asking.** Approval cards and Telegram prompts say which automation, bot or session wants permission (issue #136).
+- **Far fewer Telegram approval prompts.** Every prompt follows the "approvals on Telegram" switch, the same request is never sent twice, and one automation can send at most three prompts every 30 minutes (issue #124).
+- **Otto Harness sessions are faster and quieter.** Replies stream in as they are written, several reads run at once, and reading, editing and searching files or running short commands happen without opening a terminal tab. Long tasks get more room before stopping, and when a turn does end early its finished work is kept.
+- **Images you attach reach Otto Harness models.** Pictures you add to a prompt are now sent to the model in the order you added them; when there are many, the newest are kept.
+
 ### Fixed
 
 - **Otto Harness sessions no longer fail when the connection to the model drops for a moment.** A reply that stalled partway used to end the whole turn with "The request timed out". Otto now asks again, up to twice, and tells you when it does.
+- **OpenCode 2 starts and lists its models again**, and stopping an agent yourself is no longer reported as a failed run.
+- **A very long prompt can no longer hold up sending.** Searching the project Brain for context now gives up after a moment rather than delaying your message.
+- **Passwords inside web addresses are hidden** from suggestions and Brain notes, and agents cannot attach system or credential files to a notification.
 
 ## 0.2.19 — 2026-11-25
 

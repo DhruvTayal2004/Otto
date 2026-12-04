@@ -318,7 +318,8 @@ struct ProactiveV2ModelTests {
           ProactiveSourceKey.wake, ProactiveSourceKey.git(folder),
           ProactiveSourceKey.github("acme/atlas"), ProactiveSourceKey.home(inventory.homeCards[0].id),
           ProactiveSourceKey.connector("gmail:1111"),
-        ])
+        ], "Local sources and external feeds are watched by default (v2.2)")
+    #expect(first.availableForOptIn.isEmpty)
     #expect(first.unavailable == ["Slack"], "An MCP server Otto cannot read is listed, not watched")
     let created = await watchers.watchers
     #expect(created.count == 5)
@@ -358,6 +359,7 @@ struct ProactiveV2ModelTests {
       let watchers = ProactiveWatcherStore(workspacePath: root.path)
       let policy = ProactivePolicyStore(workspacePath: root.path)
       let autoTap = ProactiveAutoTapService(watchers: watchers, policy: policy, git: git)
+      try await policy.update { $0.setWatching(ProactiveSourceKey.connector("gmail:1111"), true) }
       await autoTap.reconcile(inventory)
       try await policy.update {
         $0.setWatching(ProactiveSourceKey.connector("gmail:1111"), false)
@@ -543,6 +545,8 @@ struct ProactiveV2Tests {
     try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let services = ApplicationServices(store: CanvasStore(), workspacePath: root.path)
     services.proactive.calendar = utc
+    // Never read the real home directory's MCP configuration.
+    services.proactive.mcpConfigPaths = ProactiveMCPConfigPaths()
     return (services, root)
   }
 
@@ -559,7 +563,14 @@ struct ProactiveV2Tests {
     let report = await runtime.reconcileAutoTap()
     #expect(report.created.contains(ProactiveSourceKey.git(folder)))
     #expect(report.created.contains(ProactiveSourceKey.github("acme/atlas")))
-    #expect(report.created.contains(ProactiveSourceKey.connector("gmail:1111")))
+    #expect(report.created.contains(ProactiveSourceKey.connector("gmail:1111")), "feeds are on by default")
+    #expect(!report.availableForOptIn.contains(ProactiveSourceKey.connector("gmail:1111")))
+    let status = try await services.enableProactiveSource(
+      sourceKey: ProactiveSourceKey.connector("gmail:1111"))
+    #expect(status.state == .enabled)
+    #expect(await services.proactiveWatchers.watchers.contains {
+      $0.config.sourceKey == ProactiveSourceKey.connector("gmail:1111") && $0.enabled
+    })
     let tagged = await services.proactiveWatchers.watchers.filter { $0.projectID == project.id }
     #expect(tagged.count == 2)
     #expect(await runtime.reconcileAutoTap().created.isEmpty)
@@ -578,7 +589,7 @@ struct ProactiveV2Tests {
     let clock = TestClock(at(hour: 12))
     runtime.clock = { clock.now }
     await reader.set([ProactiveConnectorItem(id: "a", title: "Hello")])
-    await runtime.reconcileAutoTap()
+    _ = try await services.enableProactiveSource(sourceKey: ProactiveSourceKey.connector("gmail:1111"))
 
     for minute in [0, 11, 22, 33] {
       clock.now = at(hour: 12, minute: minute)
@@ -665,7 +676,20 @@ struct ProactiveV2Tests {
           kind: .connectorPoll, fingerprint: "connector:g:secret", projectID: atlas.id,
           projectName: "Atlas", connector: "Gmail", at: now)
       ], now: now)
-    #expect(report.brainObservations == 1)
+    #expect(report.brainObservations == 0, "One external message never reaches the Brain alone")
+    // Reinforced by an independent source, it does.
+    let reinforced = await runtime.process(
+      [
+        signal(
+          "Gmail: customer escalation about the Atlas launch", kind: .connectorPoll,
+          fingerprint: "connector:g:escalation", projectID: atlas.id, projectName: "Atlas",
+          connector: "Gmail", at: now.addingTimeInterval(30)),
+        signal(
+          "New issue on acme/atlas: launch checklist", kind: .githubRepo,
+          fingerprint: "github:acme/atlas:issue:9", projectID: atlas.id, projectName: "Atlas",
+          at: now.addingTimeInterval(30)),
+      ], now: now.addingTimeInterval(30))
+    #expect(reinforced.brainObservations == 1)
     let brain = try #require(
       try services.brainForProject(ConversationProjectContext(projectID: atlas.id, name: "Atlas")))
     let id = ProactiveLearningLoop.pulseRecordID(projectID: atlas.id)
@@ -971,6 +995,13 @@ struct ProactiveV2Tests {
       as: ProactiveRunCycleOutput.self)
     #expect(cycle.autoTap?.created.contains(ProactiveSourceKey.wake) == true)
     #expect(cycle.autoTap?.created.contains(ProactiveSourceKey.connector("gmail:1111")) == true)
+    // An agent cannot opt Otto in to someone's mail; only the person can.
+    await #expect(throws: (any Error).self) {
+      _ = try await call(
+        "proactive.set_source_watching", ProactiveSetSourceWatchingInput(source: "Gmail", watching: true),
+        as: ProactiveSetSourceWatchingOutput.self)
+    }
+    _ = try await services.enableProactiveSource(sourceKey: ProactiveSourceKey.connector("gmail:1111"))
 
     var status = try await call(
       "proactive.auto_tap_status", ProactiveAutoTapStatusInput(),

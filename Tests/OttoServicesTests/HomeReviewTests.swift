@@ -47,6 +47,9 @@ struct HomeReviewTests {
         name: name, instruction: "Do \(name)",
         trigger: .schedule(cron: "0 8 * * *", intervalSeconds: nil),
         target: .spawnProvider(provider: "Claude Code"), enabled: true)
+      // A step that posts somewhere needs write access, or the routine preflight (#131)
+      // rightly refuses to start it read-only.
+      routine.permissionMode = RoutinePermissionPreflight.workspaceWrite
       if let parent { routine.chain(after: parent.id, when: .succeeded) }
       if review { routine.reviewOnHome = true }
       return try store.save(routine)

@@ -83,7 +83,9 @@ public enum HarnessImages {
     var omitted: [UUID: [String]] = [:]
     var remaining = maximumInlineImages
     for message in messages.reversed() where message.role == .user {
-      for image in message.images ?? [] {
+      // Newest first within a message too, so the cap keeps the latest images and the
+      // reversal below restores each message's own order.
+      for image in (message.images ?? []).reversed() {
         if remaining > 0, let encoded = load(image) {
           inline[message.id, default: []].append(encoded)
           remaining -= 1

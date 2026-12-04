@@ -114,10 +114,14 @@ struct PersonalHomeView: View {
     ).filter { inProfile(nodeID: $0.id) }
   }
   private func dailyBrief(now: Date) -> DailyBrief {
-    brief.compose(
+    var today = brief.compose(
       derived: services.derivedBriefItems(now: now), legacyProjectID: services.legacyProjectID,
       now: now)
+    // Otto's own "noticed…" suggestions join the brief's updates, never twice.
+    today.updates = newUpdates.updates(merging: today.updates)
+    return today
   }
+  private var newUpdates: HomeNewUpdatesModel { services.homeNewUpdates }
   private var conversationName: String {
     switch conversationTarget {
     case .newSession: "New session"
@@ -197,9 +201,11 @@ struct PersonalHomeView: View {
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { timeline in
-      content(now: timeline.date)
+      HomeNewUpdatesObserver(model: newUpdates) { content(now: timeline.date) }
     }
     .onAppear(perform: applyProfileTheme)
+    .onAppear { newUpdates.start() }
+    .task { await newUpdates.refresh(includingSources: true) }
     #if DEBUG
       .onReceive(NotificationCenter.default.publisher(for: OttoDevProbe.homeNotification)) { note in
         let command = note.object as? String ?? ""
@@ -232,11 +238,8 @@ struct PersonalHomeView: View {
             HomeReviewsView(reviews: services.homeReviews, services: services, openAgent: openAgent)
               .environment(\.ottoPalette, cardPalette)
               .environment(\.colorScheme, cardColorScheme)
-            if !today.isEmpty || addingTodo {
-              briefView(today, now: now, width: geometry.size.width).padding(.bottom, 40)
-            } else if profile.briefRoutineID == nil {
-              briefSetupRow.frame(maxWidth: 620).padding(.bottom, 36)
-            }
+            // New updates always has a place, so what Otto watches stays one click away.
+            briefView(today, now: now, width: geometry.size.width).padding(.bottom, 40)
             workspaceCards(width: geometry.size.width, briefIsEmpty: today.isEmpty)
             footer
               .padding(.top, 26)
@@ -473,6 +476,10 @@ struct PersonalHomeView: View {
           }
         },
         dismiss: { item in
+          if HomeNewUpdates.suggestionID(for: item) != nil {
+            Task { await newUpdates.notUseful(item) }
+            return
+          }
           do { try brief.dismiss(item.id) } catch { briefError = error.localizedDescription }
         },
         addTodo: { title in _ = try brief.addTodo(title: title, profileID: profile.id) },
@@ -485,7 +492,15 @@ struct PersonalHomeView: View {
             "Prep me for “\(event.title)”\(when). Pull together who is attending, what we last discussed, open questions and what I should decide. Use my connected tools; don’t send anything."
         },
         workOn: { item, botID in workOn(item, botID: botID) },
-        bots: allRoster.map { (id: $0.profile.id, name: $0.profile.name) }
+        bots: allRoster.map { (id: $0.profile.id, name: $0.profile.name) },
+        isProactive: { HomeNewUpdates.suggestionID(for: $0) != nil },
+        makeRoutine: { item in Task { await newUpdates.makeRoutine(item) } },
+        updatesAccessory: AnyView(HomeWatchingControl(model: newUpdates)),
+        updatesNote: newUpdates.feedback.map { feedback in
+          AnyView(
+            HomeNewUpdatesFeedbackLine(feedback: feedback) { newUpdates.feedback = nil })
+        },
+        alwaysShowUpdates: true
       )
       .environment(\.ottoPalette, cardPalette)
       .environment(\.colorScheme, cardColorScheme)
@@ -1001,6 +1016,10 @@ struct PersonalHomeView: View {
   /// Starts an agent on a brief item with everything the brief knows about it.
   private func workOn(_ item: BriefItem, botID: UUID?) {
     guard !submitting else { return }
+    if HomeNewUpdates.suggestionID(for: item) != nil {
+      workOnSuggestion(item, botID: botID)
+      return
+    }
     var lines = ["From my Home brief — \(item.kind == .todo ? "to-do" : "item"): \(item.title)"]
     if let reason = item.reason { lines.append("Details: \(reason)") }
     if let source = item.source { lines.append("Source: \(source)") }
@@ -1022,6 +1041,29 @@ struct PersonalHomeView: View {
         try await submit(target, selectedProvider, prompt)
       } catch {
         briefError = error.localizedDescription
+      }
+      submitting = false
+    }
+  }
+
+  /// "Work on this" for an Otto suggestion: accept it (which teaches the learning loop), then
+  /// open the agent it went to or start a session — or ask the chosen bot — with its prompt.
+  private func workOnSuggestion(_ item: BriefItem, botID: UUID?) {
+    let selectedProvider = provider
+    submitting = true
+    briefError = nil
+    Task {
+      switch await newUpdates.workOn(item) {
+      case .openAgent(let id):
+        openAgent(id)
+      case .startSession(let prompt):
+        do {
+          try await submit(botID.map { .bot($0) } ?? .newSession, selectedProvider, prompt)
+        } catch {
+          briefError = error.localizedDescription
+        }
+      case .none:
+        break
       }
       submitting = false
     }

@@ -22,11 +22,29 @@ final class LiveProactiveConnectorReader: ProactiveConnectorReader, @unchecked S
     return try await services.readProactiveConnector(
       connectorID: connectorID, tool: tool, arguments: arguments)
   }
+
+  func read(
+    connectorID: String, tool: String, arguments: [String: String],
+    container: ProactiveMCPContainerStep?
+  ) async throws -> [ProactiveConnectorItem] {
+    try ProactiveReadOnlyToolPolicy.check(tool)
+    if let container { try ProactiveReadOnlyToolPolicy.check(container.toolName) }
+    guard let services else { throw ProactiveCheckError("Otto is not running.") }
+    guard let container else {
+      return try await services.readProactiveConnector(
+        connectorID: connectorID, tool: tool, arguments: arguments)
+    }
+    guard connectorID.hasPrefix("mcp:") else {
+      throw ProactiveCheckError("This connection cannot be read in two steps.")
+    }
+    return try await services.readProactiveMCP(
+      sourceKey: connectorID, tool: tool, arguments: arguments, container: container)
+  }
 }
 
 extension ApplicationServices {
   /// Every connection Otto could watch. Names and ids only: no addresses or tokens.
-  func proactiveConnectorDescriptors() -> [ProactiveConnectorDescriptor] {
+  func proactiveConnectorDescriptors() async -> [ProactiveConnectorDescriptor] {
     var list: [ProactiveConnectorDescriptor] = []
     // Only accounts the person shared with Otto's agents, and not ones limited to named bots.
     let accounts = appConnections.accounts.filter { $0.shared && !$0.needsReconnect }
@@ -57,7 +75,35 @@ extension ApplicationServices {
               : nil))
       }
     }
-    for integration in botConnections.integrations {
+    // MCP servers, from Otto's integrations and the person's Claude Code, Codex and Cursor
+    // configuration. Read-only metadata: no command line, URL or credential leaves here.
+    // v2.2: each carries what Otto made of it (feed or tool) and how it reads a feed.
+    let recipes = await proactive.policy.policy.mcpRecipes
+    let catalog = await proactive.mcpCatalog.entries
+    for server in proactiveMCPServers() {
+      let entry = catalog[server.sourceKey]
+      let saved = recipes[server.sourceKey]
+      // An unreachable server that was a feed keeps its last recipe (see the catalog refresh).
+      let recipe = saved ?? (entry?.role == .utility ? nil : entry?.recipe)
+      let role: ProactiveMCPServerRole? = saved != nil ? .feed : entry?.role
+      let note: String? =
+        if !server.pollable {
+          "Otto can’t open this one yet."
+        } else {
+          switch role {
+          case .feed?: "From your \(server.origin.displayName) setup."
+          case .utility?: "A tool, not a feed, so there’s nothing to watch."
+          case .unreachable?: "Otto couldn’t open this to look. It will try again later."
+          case nil: "Otto hasn’t looked at this one yet."
+          }
+        }
+      list.append(
+        ProactiveConnectorDescriptor(
+          id: server.sourceKey, name: server.displayName, kind: "mcp", pollable: server.pollable,
+          defaultTool: recipe?.toolName, defaultArguments: recipe?.arguments ?? [:],
+          note: note, mcpRole: role, mcpRecipe: recipe))
+    }
+    for integration in botConnections.integrations where integration.kind != .mcpServer {
       list.append(
         ProactiveConnectorDescriptor(
           id: "\(integration.kind.rawValue):\(integration.id)",
@@ -74,6 +120,9 @@ extension ApplicationServices {
     async throws -> [ProactiveConnectorItem]
   {
     try ProactiveReadOnlyToolPolicy.check(tool)
+    if connectorID.hasPrefix("mcp:") {
+      return try await readProactiveMCP(sourceKey: connectorID, tool: tool, arguments: arguments)
+    }
     let parts = connectorID.split(separator: ":", maxSplits: 1).map(String.init)
     guard parts.count == 2, let accountID = UUID(uuidString: parts[1]),
       let account = appConnections.accounts.first(where: {
@@ -102,14 +151,16 @@ extension ApplicationServices {
           account: account, path: "messages/\(id)",
           query: [URLQueryItem(name: "format", value: "metadata")])
         let normalized = GmailMessageCodec.normalized(message, includeBody: false)
-        let sender = Self.displayName(normalized["sender"]?.stringValue ?? "")
+        let rawSender = normalized["sender"]?.stringValue ?? ""
+        let sender = Self.displayName(rawSender)
         let subject = normalized["subject"]?.stringValue ?? "(no subject)"
         let snippet = normalized["snippet"]?.stringValue ?? ""
         items.append(
           ProactiveConnectorItem(
             id: id, title: subject,
             detail: sender.isEmpty ? snippet : "From \(sender): \(snippet)",
-            updatedAt: normalized["receivedAt"]?.stringValue))
+            updatedAt: normalized["receivedAt"]?.stringValue,
+            author: rawSender.isEmpty ? nil : rawSender))
       }
       return items
     case ("calendar", "calendar.events"):

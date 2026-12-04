@@ -19,6 +19,15 @@ struct HomeBriefView: View {
   var workOn: (BriefItem, UUID?) -> Void = { _, _ in }
   /// Bots offered in an item's menu.
   var bots: [(id: UUID, name: String)] = []
+  /// Proactive rows (Otto noticed…) get "Always do this" in their menu.
+  var isProactive: (BriefItem) -> Bool = { _ in false }
+  var makeRoutine: (BriefItem) -> Void = { _ in }
+  /// Shown at the right of the New updates header, e.g. the Watching pill.
+  var updatesAccessory: AnyView?
+  /// Shown under the New updates list, e.g. feedback after an action.
+  var updatesNote: AnyView?
+  /// Keeps New updates on Home even when it has no rows, so watching stays reachable.
+  var alwaysShowUpdates = false
 
   @State private var newTodo = ""
   @State private var addError: String?
@@ -34,7 +43,7 @@ struct HomeBriefView: View {
     VStack(alignment: .leading, spacing: 14) {
       if !brief.events.isEmpty { day }
       let showsTodos = !brief.todos.isEmpty || addingTodo
-      let showsUpdates = !brief.updates.isEmpty
+      let showsUpdates = !brief.updates.isEmpty || alwaysShowUpdates
       if showsTodos || showsUpdates {
         if sideBySide && showsTodos && showsUpdates {
           HStack(alignment: .top, spacing: 14) {
@@ -253,7 +262,7 @@ struct HomeBriefView: View {
 
   private var updates: some View {
     box(
-      "New updates", count: brief.updates.count, header: { EmptyView() },
+      "New updates", count: brief.updates.count, header: { updatesAccessory },
       content: {
         ForEach(Array(brief.updates.enumerated()), id: \.element.id) { index, item in
           HStack(alignment: .top, spacing: 12) {
@@ -268,7 +277,13 @@ struct HomeBriefView: View {
                 : Text("FYI").foregroundStyle(muted.opacity(0.8)))
           }
         }
-      }, footer: { EmptyView() })
+      },
+      footer: {
+        if brief.updates.isEmpty {
+          Text("Nothing new right now.").font(.ottoDisplay(12)).foregroundStyle(muted)
+        }
+        updatesNote
+      })
   }
 
   // MARK: Item
@@ -312,6 +327,9 @@ struct HomeBriefView: View {
             Button("Open the board it came from") { perform(.openDocument(path)) }
           }
           Divider()
+          if isProactive(item) {
+            Button("Always do this (make routine)") { makeRoutine(item) }
+          }
           if item.kind == .todo {
             Button(item.origin == .otto ? "Clear" : "Mark done") { complete(item) }
           }
