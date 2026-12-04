@@ -36,7 +36,7 @@ public enum SharedAppProviders {
   /// Otto Harness (`.openAI`) is left out on purpose: Gmail and Calendar reads need no approval,
   /// and a Harness bot can pass what it reads to any model server, including ones on the LAN.
   public static let supported: Set<AgentProvider> = [
-    .claudeCode, .codex, .cursor, .grok, .kimi, .openCode, .pi,
+    .claudeCode, .codex, .cursor, .grok, .kimi, .openCode, .pi, .antigravity,
   ]
 }
 

@@ -41,7 +41,7 @@ enum OttoBuddyPreferences {
   }
 
   static let providers: [AgentProvider] = [
-    .codex, .claudeCode, .cursor, .openCode, .grok, .kimi, .pi,
+    .codex, .claudeCode, .cursor, .openCode, .grok, .kimi, .pi, .antigravity,
   ]
 }
 
@@ -1522,6 +1522,7 @@ final class OttoBuddyController: NSObject {
       case .kimi: OttoPreferenceKey.kimiPermissionMode
       case .openCode: OttoPreferenceKey.openCodePermissionMode
       case .pi: OttoPreferenceKey.piPermissionMode
+      case .antigravity: OttoPreferenceKey.antigravityPermissionMode
       case .grok: OttoPreferenceKey.grokPermissionMode
       case .shell: OttoPreferenceKey.shellPermissionMode
       }

@@ -103,7 +103,7 @@ public enum ProviderSessionStore {
       return parseCodexRollout(
         file, workingDirectory: workingDirectory, since: since,
         sessionID: sessionID)
-    case .openAI, .cursor, .grok, .hermes, .kimi, .openCode, .pi, .shell:
+    case .openAI, .cursor, .grok, .hermes, .kimi, .openCode, .pi, .antigravity, .shell:
       // Kimi keeps its own history under ~/.kimi-code, but Otto resumes it with `--continue`
       // rather than by id, so there is no session file to attribute turns to yet. OpenCode and
       // Grok do resume by real id, but keep sessions in a database / ACP update log rather than
@@ -141,7 +141,7 @@ public enum ProviderSessionStore {
         workingDirectory: workingDirectory,
         sessionID: sessionID
       )
-    case .openAI, .cursor, .grok, .hermes, .kimi, .openCode, .pi, .shell:
+    case .openAI, .cursor, .grok, .hermes, .kimi, .openCode, .pi, .antigravity, .shell:
       return Harvest()
     }
   }

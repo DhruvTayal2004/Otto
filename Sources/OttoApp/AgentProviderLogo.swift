@@ -3,7 +3,7 @@ import OttoModels
 import SwiftUI
 
 /// A provider identity mark, kept separate from agent status so colour can remain an honest state
-/// signal elsewhere in the card. Claude, Codex, Hermes, Kimi, OpenCode, Grok, and Pi use bundled artwork; Otto's
+/// signal elsewhere in the card. Claude, Codex, Hermes, Kimi, OpenCode, Grok, Pi, and Antigravity use bundled artwork; Otto's
 /// own harness wears Otto's mark so it is not mistaken for Codex; other providers fall back to a
 /// compact system glyph.
 struct AgentProviderLogo: View {
@@ -43,6 +43,7 @@ struct AgentProviderLogo: View {
     case .kimi: "moon.stars"
     case .openCode: "chevron.right.square"
     case .pi: "function"
+    case .antigravity: "arrow.up.forward.circle"
     case .grok: "bolt.fill"
     case .shell, nil: "terminal"
     case .claudeCode: "sparkles"
@@ -68,6 +69,7 @@ private enum ProviderLogoAssets {
   static let kimi = load("kimi")
   static let openCode = load("opencode")
   static let pi = load("pi")
+  static let antigravity = load("antigravity")
   static let grok = load("grok")
 
   static func image(for provider: AgentProvider?) -> NSImage? {
@@ -80,6 +82,7 @@ private enum ProviderLogoAssets {
     case .kimi: kimi
     case .openCode: openCode
     case .pi: pi
+    case .antigravity: antigravity
     case .grok: grok
     case .shell, nil: nil
     }

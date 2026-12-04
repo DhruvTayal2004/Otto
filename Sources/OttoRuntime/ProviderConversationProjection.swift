@@ -170,6 +170,23 @@ public struct ProviderLiveText: Sendable, Equatable {
           streamedText = ""
         }
       }
+    case .antigravity:
+      // Prose streams as `text_delta` fragments on an `agent_response` step, and the step
+      // turning DONE completes that message.
+      switch object["event"] as? String {
+      case "step_update":
+        guard let step = object["step_update"] as? [String: Any],
+          step["step_type"] as? String == "agent_response"
+        else { return }
+        if let delta = step["text_delta"] as? String { streamedText += delta }
+        if step["state"] as? String == "DONE" {
+          let text = streamedText.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !text.isEmpty { completedMessage = text }
+          streamedText = ""
+        }
+      default:
+        return
+      }
     case .shell:
       // Shell output is terminal output by definition and must never leak into agent chat.
       return

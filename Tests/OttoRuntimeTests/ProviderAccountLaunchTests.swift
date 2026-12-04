@@ -187,6 +187,10 @@ struct ProviderAccountLaunchTests {
       if provider == .openAI {
         // The Otto harness isolates per backend key rather than by environment.
         #expect(isolation.homeVariable == nil && isolation.apiKeyVariable == nil)
+      } else if provider == .antigravity {
+        // agy keeps one Google sign-in in the keychain and has no relocatable home, so there
+        // is nothing to separate a second account by.
+        #expect(!isolation.supportsLogin && !isolation.supportsAPIKey)
       } else {
         #expect(isolation.supportsLogin || isolation.supportsAPIKey, "\(provider.rawValue)")
       }

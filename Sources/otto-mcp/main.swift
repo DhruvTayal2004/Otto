@@ -52,9 +52,13 @@ struct OttoMCPCommand {
       sourceCanvasID: OttoEnvironment.value("CANVAS_ID", in: environment).flatMap(
         UUID.init(uuidString:))
     )
+    let plainToolNames = environment[MCPBridge.plainToolNamesVariable] == "1"
     let dispatcher = MCPRequestDispatcher(
       handle: { line, cancellation in
-        MCPBridge(client: client, isCancelled: { cancellation.isCancelled }).handle(line: line)
+        MCPBridge(
+          client: client, plainToolNames: plainToolNames,
+          isCancelled: { cancellation.isCancelled }
+        ).handle(line: line)
       },
       write: { response in
         print(response)

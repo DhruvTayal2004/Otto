@@ -33,6 +33,10 @@ struct ProviderCompatibilityTests {
     let pi = ProviderCompatibilityPolicy.evaluate(provider: .pi, reportedVersion: "1.4.0")
     #expect(pi.state == .supported)
     #expect(pi.detail == "Tested with Pi 1.0.0–<2.0.0.")
+    let agy = ProviderCompatibilityPolicy.evaluate(
+      provider: .antigravity, reportedVersion: "1.5.24")
+    #expect(agy.state == .supported)
+    #expect(agy.detail == "Tested with Antigravity 1.5.0–<2.0.0.")
     #expect(
       ProviderCompatibilityPolicy.evaluate(
         provider: .shell,

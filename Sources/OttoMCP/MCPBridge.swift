@@ -32,11 +32,22 @@ public struct MCPResponse: Codable, Sendable, Equatable {
 public struct MCPBridge: Sendable {
   private let client: ControlClient
   private let isCancelled: @Sendable () -> Bool
+  private let plainToolNames: Bool
   private let encoder = JSONEncoder()
   private let decoder = JSONDecoder()
 
-  public init(client: ControlClient, isCancelled: @escaping @Sendable () -> Bool = { false }) {
+  /// The environment variable a harness sets on the bridge to be offered `browser_open` rather
+  /// than `browser.open`. Antigravity's CLI drops any MCP tool whose name contains a dot from
+  /// what it shows the model, so the whole Otto toolset would be invisible to it otherwise.
+  public static let plainToolNamesVariable = "OTTO_MCP_PLAIN_TOOL_NAMES"
+
+  public init(
+    client: ControlClient,
+    plainToolNames: Bool = false,
+    isCancelled: @escaping @Sendable () -> Bool = { false }
+  ) {
     self.client = client
+    self.plainToolNames = plainToolNames
     self.isCancelled = isCancelled
     encoder.outputFormatting = [.sortedKeys]
   }
@@ -77,7 +88,8 @@ public struct MCPBridge: Sendable {
       let definitions = try client.listTools()
       let tools = definitions.map { definition in
         var tool: [String: JSONValue] = [
-          "name": .string(definition.name),
+          // Calls come back under the same plain name; `canonicalToolName` maps it home.
+          "name": .string(plainToolNames ? Self.mcpSanitized(definition.name) : definition.name),
           "description": .string(definition.description),
           "inputSchema": definition.inputSchema,
         ]

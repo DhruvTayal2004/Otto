@@ -388,7 +388,10 @@ struct PersonalHomeView: View {
         if conversationTarget == .newSession {
           Menu {
             ForEach(
-              [AgentProvider.codex, .claudeCode, .hermes, .kimi, .cursor, .openCode, .pi, .grok],
+              [
+                AgentProvider.codex, .claudeCode, .hermes, .kimi, .cursor, .openCode, .pi,
+                .antigravity, .grok,
+              ],
               id: \.self
             ) { option in
               Button(option.rawValue) { provider = option }

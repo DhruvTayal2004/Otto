@@ -102,7 +102,7 @@ public enum StandardsChecker {
     case .grok: .xAI
     case .kimi: .moonshot
     case .openAI: OttoHarnessModelSelection.resolve(profile.model).provider
-    case .cursor, .hermes, .openCode, .pi, .shell: nil
+    case .cursor, .hermes, .openCode, .pi, .antigravity, .shell: nil
     }
   }
 

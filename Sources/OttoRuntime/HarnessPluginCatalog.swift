@@ -151,6 +151,11 @@ public enum HarnessPluginCatalog {
         home.appending(path: ".pi/agent/mcp.json"),
         workspace.appending(path: ".pi/mcp.json"),
       ]
+    case .antigravity:
+      return [
+        home.appending(path: ".gemini/config/mcp_config.json"),
+        workspace.appending(path: ".agents/mcp_config.json"),
+      ]
     case .hermes:
       return [
         home.appending(path: ".hermes/config.yaml"),

@@ -6,6 +6,10 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
+### New
+
+- **Google Antigravity is now an agent you can pick.** If you have the Antigravity CLI installed and signed in with Google, Otto can start Antigravity sessions, use it for bots, automations and voice, and resume its conversations, on the models your Google plan includes. Otto runs Google's own unmodified `agy` in its headless mode on your own sign-in, which is the use Google's terms allow for other apps; it never reads or passes on your Google credentials. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, run `~/.local/bin/agy` once to sign in, then choose Antigravity from the agent list. Headless Antigravity cannot stop to ask permission, so Otto's permission modes decide up front what it may do: read-only looks but never writes or runs commands, the default lets it edit files in its folder and run commands in Antigravity's sandbox, and unrestricted allows everything.
+
 ## 0.2.20 — 2026-12-04
 
 ### New

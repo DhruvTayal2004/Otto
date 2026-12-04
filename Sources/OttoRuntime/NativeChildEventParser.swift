@@ -31,7 +31,8 @@ struct NativeChildEventParser: Sendable {
     case .cursor: cursor(object)
     case .openCode: openCode(object)
     // Pi has no built-in subagents; anything of the kind comes from user extensions.
-    case .pi, .shell: break
+    // Antigravity reports subagents inside step_update; Otto does not project them yet.
+    case .pi, .antigravity, .shell: break
     }
     let isTaskEvent =
       string(object, "type") == "system"

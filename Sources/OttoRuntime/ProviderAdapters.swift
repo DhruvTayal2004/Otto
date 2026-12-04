@@ -2039,6 +2039,226 @@ public struct PiAdapter: AgentAdapter {
   }
 }
 
+/// Google Antigravity's CLI (`agy`). Otto runs the unmodified CLI headless, `agy -p … --output-format
+/// stream-json`, on the Google sign-in the user made with `agy` itself, which is the use Google's
+/// terms permit for third-party apps: Otto never reads or forwards the credentials.
+///
+/// A headless run cannot ask for permission, and a single denied tool call ends the turn with no
+/// answer. Otto's permission modes are therefore spelled out as session-only settings
+/// (`--settings`, never saved) rather than left to `--mode auto`, which Google offers only on
+/// some account types.
+public struct AntigravityAdapter: AgentAdapter {
+  public let provider = AgentProvider.antigravity
+  private let executablePath: String?
+  private let homeDirectory: String
+
+  public init(executablePath: String? = nil, homeDirectory: String = NSHomeDirectory()) {
+    self.executablePath = executablePath
+    self.homeDirectory = homeDirectory
+  }
+
+  public func detectInstallation() async -> InstallationStatus {
+    // The installer writes ~/.local/bin/agy and only suggests a PATH line, so a
+    // LaunchServices-started app has to look there itself.
+    let candidates =
+      executablePath.map { [$0] }
+      ?? ExecutableLocator.candidates(
+        "agy",
+        homeDirectory: homeDirectory,
+        preferredPaths: ["\(homeDirectory)/.local/bin/agy"]
+      )
+    guard let installation = await ExecutableLocator.firstWorking(candidates: candidates) else {
+      return .missing(
+        remediation:
+          "Install the Antigravity CLI (curl -fsSL https://antigravity.google/cli/install.sh | bash), then run `~/.local/bin/agy` once in Terminal and sign in with Google."
+      )
+    }
+    return .installed(path: installation.path, version: installation.version)
+  }
+
+  public func availableModels() async -> [AgentModel] {
+    await discoverModels() ?? []
+  }
+
+  public func availableModels(environment: [String: String]) async -> [AgentModel] {
+    await discoverModels(environment: environment) ?? []
+  }
+
+  /// `agy models` lists what the signed-in plan includes, so the catalog is read live. A
+  /// signed-out CLI prints a sign-in hint and no rows, which reads as "no catalog".
+  public func discoverModels(environment: [String: String] = [:]) async -> [AgentModel]? {
+    guard case .installed(let path, _) = await detectInstallation(),
+      let output = await ExecutableLocator.captureOutput(
+        executable: path, arguments: ["models"], environment: environment)
+    else { return nil }
+    let models = Self.parseModels(output)
+    return models.isEmpty ? nil : models
+  }
+
+  /// `agy models` prints `<slug><TAB><label>` per model after a "Fetching…" line. The slug is
+  /// what `--model` takes and already names the reasoning level (`gemini-4-neon-high`).
+  public static func parseModels(_ output: String) -> [AgentModel] {
+    var seen = Set<String>()
+    return output.components(separatedBy: .newlines).compactMap { line in
+      let columns = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: true)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+      guard columns.count == 2, !columns[0].isEmpty, !columns[1].isEmpty,
+        !columns[0].contains(where: \.isWhitespace), seen.insert(columns[0]).inserted
+      else { return nil }
+      return AgentModel(id: columns[0], displayName: columns[1])
+    }
+  }
+
+  public func buildLaunchSpec(_ request: AgentLaunchRequest) async throws -> ProcessLaunchSpec {
+    guard case .installed(let path, _) = await detectInstallation() else {
+      throw RuntimeError.launchFailed("Antigravity CLI is not installed")
+    }
+    guard request.executionStrategy.isSupported(by: .antigravity) else {
+      throw RuntimeError.launchFailed(
+        "\(request.executionStrategy.rawValue) is not supported by Antigravity")
+    }
+
+    var arguments: [String] = []
+    if request.prompt != nil { arguments += ["--output-format", "stream-json"] }
+    if let sessionID = request.resumeSessionID { arguments += ["--conversation", sessionID] }
+    if let model = request.model { arguments += ["--model", model] }
+
+    switch request.permissionMode {
+    case .readOnly:
+      arguments += ["--mode", "plan"]
+    case .workspaceWrite:
+      // Commands run inside agy's terminal sandbox, which is what lets them go unprompted.
+      arguments.append("--sandbox")
+    case .unrestricted:
+      arguments.append("--dangerously-skip-permissions")
+    }
+    if let settings = Self.sessionSettings(
+      for: request.permissionMode, workspacePath: request.workspacePath)
+    {
+      arguments += ["--settings", settings]
+    }
+
+    if let mcpExecutable = request.ottoMCPExecutable {
+      registerOttoMCPServer(command: mcpExecutable, workingDirectory: request.workspacePath)
+    }
+    if let prompt = request.prompt {
+      arguments += ["--print", antigravityPrompt(request, prompt: prompt)]
+    }
+
+    return ProcessLaunchSpec(
+      executable: path,
+      arguments: arguments,
+      workingDirectory: request.workspacePath
+    )
+  }
+
+  /// The session-only settings behind each permission mode, as the JSON `--settings` takes.
+  ///
+  /// Reads are allowed everywhere because agy consults files outside the workspace on its own
+  /// (installed skills, its MCP tool schemas) and one refused read ends the whole turn. Otto's own
+  /// MCP tools are always allowed: they carry their own approvals. Deny rules win over every
+  /// mode, which is what makes read-only hold even if the model tries to write.
+  static func sessionSettings(for mode: AgentPermissionMode, workspacePath: String) -> String? {
+    let shared = ["read_file(*)", "read_url(*)", "mcp(\(OttoMCPRegistration.serverName)/*)"]
+    let settings: [String: Any]
+    switch mode {
+    case .readOnly:
+      settings = [
+        "permissions": ["allow": shared, "deny": ["write_file(*)", "command(*)"]]
+      ]
+    case .workspaceWrite:
+      // agy checks a write against the resolved path, so a workspace behind a symlink (/tmp,
+      // an iCloud folder) needs both spellings.
+      let resolved = URL(fileURLWithPath: workspacePath).resolvingSymlinksInPath().path
+      var writable: [String] = []
+      for path in [workspacePath, resolved] where !path.isEmpty && !writable.contains(path) {
+        writable.append(path)
+      }
+      settings = [
+        "toolPermission": "proceed-in-sandbox",
+        "permissions": ["allow": shared + writable.map { "write_file(\($0))" }],
+      ]
+    case .unrestricted:
+      return nil
+    }
+    guard
+      let data = try? JSONSerialization.data(
+        withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
+    else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  /// Otto's guidance names tools as the app does (`browser.open`); agy reaches them through
+  /// `call_mcp_tool` under the underscore names the bridge offers it.
+  static let toolNamingNote =
+    "In this harness Otto's tools live on the `otto` MCP server and their names use underscores "
+    + "where this guidance writes dots: browser.open is the otto tool browser_open, "
+    + "agent.ask_user is agent_ask_user."
+
+  /// agy has no system-prompt flag, so current Otto guidance travels ahead of every task, as it
+  /// does for Cursor. The memory bootstrap remains first-turn-only.
+  private func antigravityPrompt(_ request: AgentLaunchRequest, prompt: String) -> String {
+    let profile = request.profileInstructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let preamble = [
+      ClaudeCodeAdapter.ottoWorkspaceGuidance,
+      request.ottoMCPExecutable == nil ? nil : Self.toolNamingNote,
+      request.resumeSessionID == nil
+        ? profile.flatMap { $0.isEmpty ? nil : "Your role and operating instructions:\n\($0)" }
+        : nil,
+    ]
+    .compactMap { $0 }
+    .joined(separator: "\n\n")
+    return bootstrapEmbeddedPrompt(request, prompt: "\(preamble)\n\n---\n\n\(prompt)")
+  }
+
+  /// agy takes no MCP flag: servers come from ~/.gemini/config/mcp_config.json or the
+  /// workspace's `.agents/mcp_config.json`. Otto writes only the workspace file and only its own
+  /// `otto` entry.
+  ///
+  /// The entry names no control variable: agy does not expand `${VAR}` in `env`, and a stdio
+  /// server inherits agy's own environment, which the supervisor has already given the scoped
+  /// control variables. The file is therefore identical for every node and holds no token.
+  func registerOttoMCPServer(command: String, workingDirectory: String) {
+    guard !workingDirectory.isEmpty else { return }
+    let directory = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+      .appending(path: ".agents", directoryHint: .isDirectory)
+    let file = directory.appending(path: "mcp_config.json")
+    var root =
+      (try? Data(contentsOf: file)).flatMap {
+        try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+      } ?? [:]
+    var servers = root["mcpServers"] as? [String: Any] ?? [:]
+    let entry = Self.ottoServerEntry(command: command)
+    if let existing = servers[OttoMCPRegistration.serverName] as? [String: Any],
+      NSDictionary(dictionary: existing).isEqual(to: entry)
+    {
+      return
+    }
+    servers[OttoMCPRegistration.serverName] = entry
+    root["mcpServers"] = servers
+    guard
+      let data = try? JSONSerialization.data(
+        withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    else { return }
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try? data.write(to: file, options: .atomic)
+  }
+
+  /// Mirrors `MCPBridge.plainToolNamesVariable`; the runtime does not link the bridge.
+  static let plainToolNamesVariable = "OTTO_MCP_PLAIN_TOOL_NAMES"
+
+  static func ottoServerEntry(command: String) -> [String: Any] {
+    [
+      "command": command,
+      // agy hides any MCP tool with a dot in its name from the model, which is every Otto tool,
+      // so the bridge is asked to offer `browser_open` in place of `browser.open`.
+      "env": [plainToolNamesVariable: "1"],
+      // agent.ask_user blocks on a human answer; a negative value lifts agy's 180-second limit.
+      "timeoutSeconds": -1,
+    ]
+  }
+}
+
 public struct GrokAdapter: AgentAdapter {
   public let provider = AgentProvider.grok
   private let executablePath: String?

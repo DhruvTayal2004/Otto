@@ -80,7 +80,8 @@ final class ProviderModelCatalogStore: ObservableObject {
   /// Hermes owns model selection remotely. Other selectable harnesses expose a live catalog.
   static func isDiscovered(_ provider: AgentProvider) -> Bool {
     switch provider {
-    case .claudeCode, .codex, .openAI, .cursor, .kimi, .openCode, .pi, .grok: true
+    case .claudeCode, .codex, .openAI, .cursor, .kimi, .openCode, .pi, .antigravity, .grok:
+      true
     case .hermes, .shell: false
     }
   }
@@ -170,6 +171,8 @@ final class ProviderModelCatalogStore: ObservableObject {
     case .kimi: models = await KimiAdapter().discoverModels(environment: environment) ?? []
     case .openCode: models = await OpenCodeAdapter().discoverModels(environment: environment) ?? []
     case .pi: models = await PiAdapter().discoverModels(environment: environment) ?? []
+    case .antigravity:
+      models = await AntigravityAdapter().discoverModels(environment: environment) ?? []
     case .grok: models = await GrokAdapter().discoverModels(environment: environment) ?? []
     case .hermes, .shell: models = AgentModelCatalog.options(for: provider)
     }

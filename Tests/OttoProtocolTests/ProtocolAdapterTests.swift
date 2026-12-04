@@ -102,6 +102,28 @@ struct ProtocolAdapterTests {
     #expect(called.result?["isError"] == .bool(false))
     #expect(called.result?["content"]?[0]?["text"]?.stringValue?.contains("10") == true)
   }
+
+  @Test("A harness that cannot show dotted tool names is offered and answered under plain ones")
+  func mcpPlainToolNames() async throws {
+    let fixture = try await ProtocolFixture()
+    defer { fixture.cleanup() }
+    let bridge = MCPBridge(client: fixture.client, plainToolNames: true)
+
+    let listed = try bridge.handle(MCPRequest(id: .number(2), method: "tools/list"))
+    #expect(listed.result?["tools"]?[0]?["name"] == .string("test_sum"))
+
+    let called = try bridge.handle(
+      MCPRequest(
+        id: .number(3),
+        method: "tools/call",
+        params: .object([
+          "name": .string("test_sum"),
+          "arguments": .object(["values": .array([.number(4), .number(6)])]),
+        ])
+      ))
+    #expect(called.result?["isError"] == .bool(false))
+    #expect(called.result?["content"]?[0]?["text"]?.stringValue?.contains("10") == true)
+  }
 }
 
 private struct SlowPrivateAccountTool: OttoTool {

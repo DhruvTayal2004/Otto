@@ -1,0 +1,6 @@
+{"event":"init","conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","init":{"cwd":"/tmp/project","tools":["call_mcp_tool","read_file","run_command","write_file"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","step_index":6,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","step_index":7,"state":"DONE","step_type":"system_message","duration_seconds":0.000155}}
+{"event":"step_update","step_update":{"conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","step_index":8,"state":"ACTIVE","step_type":"agent_response","text_delta":"hello.txt"}}
+{"event":"step_update","step_update":{"conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","step_index":8,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":12.583387,"usage":{"input_tokens":2379,"output_tokens":142,"thinking_tokens":138,"cache_read_tokens":23494,"total_tokens":2521}}}
+{"event":"result","result":{"conversation_id":"3ab417af-e35b-4a01-92f9-d026c9b62e73","status":"SUCCESS","response":"hello.txt\n","duration_seconds":62.042978,"num_turns":2,"usage":{"input_tokens":55423,"output_tokens":675,"thinking_tokens":549,"cache_read_tokens":46518,"total_tokens":56098}}}

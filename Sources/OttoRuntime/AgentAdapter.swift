@@ -184,9 +184,11 @@ public enum AgentModelCatalog {
           id: "kimi-code/kimi-for-coding-highspeed", displayName: "Kimi for Coding · High Speed"),
         AgentModel(id: "kimi-code/kimi-for-coding", displayName: "Kimi for Coding"),
       ]
-    case .hermes, .openCode, .pi, .shell:
+    case .hermes, .openCode, .pi, .antigravity, .shell:
       // Pi's catalog is whatever providers the user has signed into, read live from
       // `pi --list-models`; there is no safe static list.
+      // Antigravity's catalog depends on the Google plan and is read live from `agy models`;
+      // its model ids already name the reasoning level, so there is no separate effort.
       []
     }
   }

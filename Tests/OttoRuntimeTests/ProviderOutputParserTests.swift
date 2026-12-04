@@ -488,6 +488,101 @@ struct ProviderOutputParserTests {
     #expect(closing.compactMap(\.result).isEmpty)
   }
 
+  @Test("A real agy 1.5.24 stream-json run projects the edit, the command and the answer")
+  func antigravityLiveCapture() throws {
+    // Captured on 4 Dec 2026 from `agy --print … --output-format stream-json --sandbox` with the
+    // workspace-write session settings Otto passes; text deltas included.
+    var parser = AntigravityOutputParser()
+    let events = try fixtureLines("antigravity_live", extension: "jsonl")
+      .flatMap { parser.ingest(line: $0) }
+    #expect(events.first == .sessionStarted("3ab417af-e35b-4a01-92f9-d026c9b62e73"))
+    #expect(events.contains(.state(.working, confidence: 0.99)))
+    #expect(events.contains(.toolInvoked(name: "write_file", detail: "/tmp/project/hello.txt")))
+    #expect(events.contains(.toolInvoked(name: "run_command", detail: "cat hello.txt")))
+    // A tool step is reported when it starts and again when it ends; it is announced once.
+    #expect(
+      events.filter { $0 == .toolInvoked(name: "run_command", detail: "cat hello.txt") }.count == 1)
+    // Deltas never post as messages of their own.
+    #expect(!events.contains(.assistantMessage("Created [hello.txt](file")))
+
+    let result = try #require(events.compactMap(\.result).last)
+    #expect(result.status == .done)
+    #expect(result.summaryCandidate.hasPrefix("Created [hello.txt]"))
+    #expect(result.summaryCandidate.hasSuffix("```"))
+    #expect(result.commandsRun == ["cat hello.txt"])
+    #expect(result.filesChanged == ["/tmp/project/hello.txt"])
+    // Three model steps: 25073 + (2428 + 23024 cached) + 25543 in, 356 + 58 + 119 out.
+    #expect(result.inputTokens == 76_068)
+    #expect(result.outputTokens == 533)
+    #expect(result.durationMilliseconds == 28_763)
+    #expect(events.last == .state(.done, confidence: 0.99))
+    #expect(parser.finish().isEmpty)
+
+    let live = ProviderConversationProjection.liveText(
+      from: try fixtureText("antigravity_live", extension: "jsonl"), provider: .antigravity)
+    #expect(live?.hasPrefix("Created [hello.txt]") == true)
+  }
+
+  @Test("An agy MCP call is named by the server and tool behind call_mcp_tool")
+  func antigravityMCPCall() throws {
+    var parser = AntigravityOutputParser()
+    let events = try fixtureLines("antigravity_mcp", extension: "jsonl")
+      .flatMap { parser.ingest(line: $0) }
+    #expect(events.contains(.toolInvoked(name: "mcp__probe__env_probe", detail: "")))
+  }
+
+  @Test("An agy turn ended by a refused permission fails with the reason, not an empty answer")
+  func antigravityDenied() throws {
+    var parser = AntigravityOutputParser()
+    let events = try fixtureLines("antigravity_denied", extension: "jsonl")
+      .flatMap { parser.ingest(line: $0) }
+    let diagnostic = try #require(events.compactMap(\.diagnosticText).last)
+    #expect(diagnostic.contains("needed a permission this session does not grant (Edit)"))
+    #expect(events.last == .state(.failed, confidence: 0.95))
+    #expect(events.compactMap(\.result).isEmpty)
+    // The refused write is not a changed file.
+    #expect(parser.finish().isEmpty)
+  }
+
+  @Test("A resumed agy conversation reports this turn's tokens and no cumulative duration")
+  func antigravityResume() throws {
+    var parser = AntigravityOutputParser()
+    let events = try fixtureLines("antigravity_resume", extension: "jsonl")
+      .flatMap { parser.ingest(line: $0) }
+    #expect(events.first == .sessionStarted("3ab417af-e35b-4a01-92f9-d026c9b62e73"))
+    let result = try #require(events.compactMap(\.result).last)
+    #expect(result.summaryCandidate == "hello.txt")
+    #expect(result.inputTokens == 25_873)
+    #expect(result.outputTokens == 142)
+    #expect(result.durationMilliseconds == nil)
+  }
+
+  @Test("agy errors fail the run; a signed-out CLI says how to sign in")
+  func antigravityErrors() throws {
+    var parser = AntigravityOutputParser()
+    let events = try fixtureLines("antigravity_error", extension: "jsonl")
+      .flatMap { parser.ingest(line: $0) }
+    #expect(events.compactMap(\.diagnosticText).last?.hasPrefix("invalid model selection") == true)
+    #expect(events.last == .state(.failed, confidence: 0.99))
+
+    var signedOut = AntigravityOutputParser()
+    _ = signedOut.ingest(line: "Authentication required. Please visit the URL to log in:")
+    let failed = signedOut.ingest(
+      line:
+        #"{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","num_turns":0,"finished_reason":"error"}}"#
+    )
+    #expect(failed.compactMap(\.diagnosticText).last?.contains("not signed in") == true)
+    #expect(failed.contains(.state(.failed, confidence: 0.99)))
+
+    // A process that dies before its result line is closed at end of stream, once.
+    var crashed = AntigravityOutputParser()
+    _ = crashed.ingest(line: "panic: runtime error")
+    let closing = crashed.finish()
+    #expect(closing.contains(.diagnostic("panic: runtime error")))
+    #expect(closing.contains(.state(.failed, confidence: 0.9)))
+    #expect(crashed.finish().isEmpty)
+  }
+
   @Test("Pi events project a session, reasoning, tools, files, and the settled answer")
   func piSuccess() throws {
     var parser = PiOutputParser()
@@ -930,6 +1025,11 @@ extension ParsedAgentEvent {
   fileprivate var result: AgentResult? {
     guard case .result(let result) = self else { return nil }
     return result
+  }
+
+  fileprivate var diagnosticText: String? {
+    guard case .diagnostic(let text) = self else { return nil }
+    return text
   }
 }
 

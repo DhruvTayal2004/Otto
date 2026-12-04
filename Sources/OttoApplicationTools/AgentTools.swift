@@ -707,7 +707,7 @@ public struct AgentSetModelTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "agent.set_model",
     description:
-      "Switches which model and reasoning effort an agent uses from its next run onward. Otto Harness accepts provider-prefixed ids such as openai/gpt-5.6, anthropic/claude-sonnet-5, xai/grok-4.6, moonshot/kimi-k2.5, deepseek/deepseek-chat, mistral/mistral-large-latest, groq/<model>, gemini/<model>, openrouter/<vendor>/<model>, and local/<model>. Claude Code, Codex, Cursor, Grok, Kimi, OpenCode, and Pi accept ids from their live model catalogs (Pi ids are provider/model). Pass model \"default\" to return to the provider default. Hermes and shell sessions do not expose model switching here.",
+      "Switches which model and reasoning effort an agent uses from its next run onward. Otto Harness accepts provider-prefixed ids such as openai/gpt-5.6, anthropic/claude-sonnet-5, xai/grok-4.6, moonshot/kimi-k2.5, deepseek/deepseek-chat, mistral/mistral-large-latest, groq/<model>, gemini/<model>, openrouter/<vendor>/<model>, and local/<model>. Claude Code, Codex, Cursor, Grok, Kimi, OpenCode, Pi, and Antigravity accept ids from their live model catalogs (Pi ids are provider/model; Antigravity ids already name the reasoning level). Pass model \"default\" to return to the provider default. Hermes and shell sessions do not expose model switching here.",
     inputSchema: .objectSchema(
       properties: [
         "agentID": .stringSchema(description: "Stable agent node UUID"),
@@ -1555,6 +1555,7 @@ private func launchCommand(for provider: AgentProvider) -> String {
   case .kimi: "kimi"
   case .openCode: "opencode"
   case .pi: "pi"
+  case .antigravity: "agy"
   case .grok: "grok"
   case .shell: "shell"
   }
@@ -1564,7 +1565,7 @@ private func providerAdapters() -> [any AgentAdapter] {
   [
     ClaudeCodeAdapter(), CodexAdapter(), OpenAIDirectAdapter(), CursorAdapter(), GrokAdapter(),
     HermesAdapter(),
-    KimiAdapter(), OpenCodeAdapter(), PiAdapter(), ShellAdapter(),
+    KimiAdapter(), OpenCodeAdapter(), PiAdapter(), AntigravityAdapter(), ShellAdapter(),
   ]
 }
 

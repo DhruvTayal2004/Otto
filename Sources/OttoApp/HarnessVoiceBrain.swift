@@ -6,7 +6,7 @@ import OttoVoice
 import os
 
 /// Thinks for local voice with any harness Otto can already run: Codex, Otto's own API and
-/// local-model harness, Cursor, Grok, Kimi, OpenCode or Pi.
+/// local-model harness, Cursor, Grok, Kimi, OpenCode, Pi or Antigravity.
 ///
 /// It leans on what Otto has for agents. The harness's adapter builds the command for one
 /// prompt, the shared parser reads its output, and the conversation continues by resuming the
@@ -54,7 +54,7 @@ actor HarnessVoiceBrain: LocalVoiceThinking {
 
   /// The harnesses voice can think with, in the order Otto prefers when nothing has been chosen.
   static let providers: [AgentProvider] = [
-    .claudeCode, .codex, .openAI, .cursor, .grok, .kimi, .openCode, .pi,
+    .claudeCode, .codex, .openAI, .cursor, .grok, .kimi, .openCode, .pi, .antigravity,
   ]
 
   static func adapter(for provider: AgentProvider) -> any AgentAdapter {
@@ -67,6 +67,7 @@ actor HarnessVoiceBrain: LocalVoiceThinking {
     case .kimi: KimiAdapter()
     case .openCode: OpenCodeAdapter()
     case .pi: PiAdapter()
+    case .antigravity: AntigravityAdapter()
     case .hermes: HermesAdapter()
     case .shell: ShellAdapter()
     }

@@ -365,6 +365,8 @@ public enum InteractiveCompletionDetector {
       return hasPrompt("❯") || hasPrompt(">_")
     case .pi:
       return hasPrompt("❯") || hasPrompt(">")
+    case .antigravity:
+      return hasPrompt("❯") || hasPrompt(">")
     case .grok:
       return hasPrompt("❯") || hasPrompt("›")
     case .shell:
@@ -1462,6 +1464,239 @@ public struct PiOutputParser: Sendable {
   }
 }
 
+/// `agy --print --output-format stream-json` emits one object per line, typed by `event`: an
+/// `init` carrying the conversation id, a `step_update` per step transition or text delta, and a
+/// closing `result`. Steps are numbered across the whole conversation; an `agent_response` step
+/// streams its prose as `text_delta` fragments and a `tool` step reports the call when it turns
+/// `ACTIVE` and its outcome when it turns `DONE` or `ERROR`.
+///
+/// Headless agy cannot ask for permission: a tool call it may not make is refused, the turn ends
+/// with an empty response, and the result lists `denied_actions`. Otto reports that as the reason
+/// rather than as a silent empty answer.
+public struct AntigravityOutputParser: Sendable {
+  private var stepText: [Int: String] = [:]
+  private var finalText = ""
+  private var diagnostics: [String] = []
+  private var commands: [String] = []
+  private var files: [String] = []
+  private var announcedSession = false
+  private var announcedTools: Set<Int> = []
+  private var inputTokens = 0
+  private var outputTokens = 0
+  private var sawUsage = false
+  private var finished = false
+
+  public init() {}
+
+  public mutating func ingest(line: String) -> [ParsedAgentEvent] {
+    ingest(line: line, object: providerJSONObject(line))
+  }
+
+  /// `object` is `line` already parsed, so a line is decoded once however many readers it has.
+  mutating func ingest(line: String, object: [String: Any]?) -> [ParsedAgentEvent] {
+    guard let object else {
+      // Stdout is JSON only; anything else is agy's stderr arriving through the shared terminal
+      // (a sign-in prompt, a mode warning) and is kept as the reason if the run ends empty.
+      let noise = line.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !noise.isEmpty {
+        diagnostics.append(String(noise.prefix(500)))
+        diagnostics = Array(diagnostics.suffix(10))
+      }
+      return fallbackEvents(line)
+    }
+    var events: [ParsedAgentEvent] = []
+    switch object["event"] as? String {
+    case "init":
+      events += announce(object["conversation_id"] as? String)
+      events.append(.state(.working, confidence: 0.99))
+    case "step_update":
+      guard let step = object["step_update"] as? [String: Any] else { break }
+      events += announce(step["conversation_id"] as? String)
+      events += ingestStep(step)
+    case "result":
+      guard let result = object["result"] as? [String: Any], !finished else { break }
+      finished = true
+      events += announce(result["conversation_id"] as? String)
+      events += completion(result)
+    default:
+      break
+    }
+    return events
+  }
+
+  private mutating func announce(_ conversationID: String?) -> [ParsedAgentEvent] {
+    guard !announcedSession, let conversationID, !conversationID.isEmpty else { return [] }
+    announcedSession = true
+    return [.sessionStarted(conversationID)]
+  }
+
+  private mutating func ingestStep(_ step: [String: Any]) -> [ParsedAgentEvent] {
+    let index = (step["step_index"] as? Int) ?? -1
+    let state = step["state"] as? String
+    var events: [ParsedAgentEvent] = []
+    switch step["step_type"] as? String {
+    case "agent_response":
+      if let delta = step["text_delta"] as? String { stepText[index, default: ""] += delta }
+      guard state == "DONE" else { break }
+      if let usage = step["usage"] as? [String: Any] {
+        // Per-step usage is this run's own; the closing result's figure is cumulative across
+        // every earlier turn of a resumed conversation.
+        func int(_ key: String) -> Int {
+          (usage[key] as? Int) ?? (usage[key] as? Double).map { Int($0) } ?? 0
+        }
+        inputTokens += int("input_tokens") + int("cache_read_tokens")
+        outputTokens += int("output_tokens")
+        sawUsage = true
+      }
+      let text = (stepText.removeValue(forKey: index) ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty {
+        finalText = text
+        events.append(.assistantMessage(text))
+      }
+    case "tool":
+      let info = step["tool_info"] as? [String: Any] ?? [:]
+      let name = (step["tool_name"] as? String) ?? (info["name"] as? String) ?? "tool"
+      let parameters = info["parameters"] as? [String: Any] ?? [:]
+      if announcedTools.insert(index).inserted {
+        if let command = parameters["CommandLine"] as? String { commands.append(command) }
+        events.append(
+          .toolInvoked(
+            name: Self.toolName(name, parameters: parameters),
+            detail: Self.toolDetail(parameters)))
+      }
+      if state == "DONE", Self.changesFiles(name), let path = parameters["Path"] as? String,
+        !path.isEmpty
+      {
+        files.append(path)
+      }
+    default:
+      break
+    }
+    return events
+  }
+
+  private func completion(_ result: [String: Any]) -> [ParsedAgentEvent] {
+    let status = result["status"] as? String ?? ""
+    // `response` joins every message of the turn; each was already posted as it completed, so
+    // the answer is the last of them.
+    let response = (result["response"] as? String ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = finalText.isEmpty ? response : finalText
+
+    if status == "CANCELED" || status == "INTERRUPTED" {
+      return [.diagnostic("Antigravity run was stopped"), .state(.stopped, confidence: 0.99)]
+    }
+    if status != "SUCCESS" {
+      let error = (result["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let message = Self.failureMessage(error.flatMap { $0.isEmpty ? nil : $0 })
+      return [.diagnostic(message), .state(.failed, confidence: 0.99)]
+    }
+    let denied = (result["denied_actions"] as? [[String: Any]] ?? []).compactMap {
+      ($0["display_name"] as? String) ?? ($0["action"] as? String)
+    }
+    guard !text.isEmpty else {
+      let message =
+        denied.isEmpty
+        ? (diagnostics.last ?? "Antigravity completed without a response")
+        : "Antigravity stopped because it needed a permission this session does not grant "
+          + "(\(denied.joined(separator: ", "))). Raise the agent's permission mode to allow it."
+      return [.diagnostic(message), .state(.failed, confidence: 0.95)]
+    }
+    var events: [ParsedAgentEvent] = []
+    if !denied.isEmpty {
+      events.append(
+        .diagnostic("Antigravity was refused: \(denied.joined(separator: ", "))"))
+    }
+    // The closing duration is cumulative across a resumed conversation's earlier turns too.
+    let firstTurn = (result["num_turns"] as? Int) == 1
+    let seconds =
+      (result["duration_seconds"] as? Double)
+      ?? (result["duration_seconds"] as? Int).map(Double.init)
+    events.append(
+      .result(
+        AgentResult(
+          status: .done,
+          summaryCandidate: text,
+          rawText: text,
+          filesChanged: unique(files),
+          commandsRun: unique(commands),
+          durationMilliseconds: firstTurn ? seconds.map { Int($0 * 1_000) } : nil,
+          inputTokens: sawUsage ? inputTokens : nil,
+          outputTokens: sawUsage ? outputTokens : nil
+        )))
+    events.append(.state(.done, confidence: 0.99))
+    return events
+  }
+
+  /// A process that died before its `result` line still owes the supervisor an ending.
+  public mutating func finish() -> [ParsedAgentEvent] {
+    guard !finished else { return [] }
+    finished = true
+    guard !finalText.isEmpty else {
+      return [
+        .diagnostic(Self.failureMessage(diagnostics.last)),
+        .state(.failed, confidence: 0.9),
+      ]
+    }
+    return [
+      .result(
+        AgentResult(
+          status: .done,
+          summaryCandidate: finalText,
+          rawText: finalText,
+          filesChanged: unique(files),
+          commandsRun: unique(commands)
+        )),
+      .state(.done, confidence: 0.9),
+    ]
+  }
+
+  /// A signed-out agy waits a minute on a browser sign-in nobody can see, then fails; say what
+  /// to do instead of repeating "authentication failed or timed out".
+  static func failureMessage(_ error: String?) -> String {
+    guard let error else { return "Antigravity run failed" }
+    let normalized = error.lowercased()
+    if normalized.contains("authentication") || normalized.contains("sign in") {
+      return
+        "Antigravity is not signed in. Run `~/.local/bin/agy` once in Terminal and sign in with Google, then try again."
+    }
+    return error
+  }
+
+  /// `call_mcp_tool` is agy's one door to every MCP server; the tool behind it is the real name,
+  /// written the way Claude qualifies MCP tools so Otto's own are recognised everywhere.
+  static func toolName(_ name: String, parameters: [String: Any]) -> String {
+    guard name == "call_mcp_tool", let tool = parameters["ToolName"] as? String, !tool.isEmpty
+    else { return name }
+    guard let server = parameters["ServerName"] as? String, !server.isEmpty else { return tool }
+    return "mcp__\(server)__\(tool)"
+  }
+
+  /// agy names tool arguments in PascalCase and reports only the identifying ones.
+  static func toolDetail(_ parameters: [String: Any]) -> String {
+    let preferred =
+      (parameters["CommandLine"] as? String)
+      ?? (parameters["Path"] as? String)
+      ?? (parameters["Query"] as? String)
+      ?? (parameters["Pattern"] as? String)
+      ?? (parameters["Url"] as? String)
+      ?? ""
+    let detail =
+      preferred
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return String(detail.prefix(200))
+  }
+
+  /// Only a tool that writes changes a file; reads and searches also carry a `Path`.
+  static func changesFiles(_ name: String) -> Bool {
+    let lowered = name.lowercased()
+    guard !lowered.contains("read"), !lowered.contains("view") else { return false }
+    return ["write", "replace", "edit", "sed_file"].contains { lowered.contains($0) }
+  }
+}
+
 public enum ProviderParser: Sendable {
   case markers
   case claude(ClaudeOutputParser)
@@ -1471,6 +1706,7 @@ public enum ProviderParser: Sendable {
   case kimi(KimiOutputParser)
   case openCode(OpenCodeOutputParser)
   case pi(PiOutputParser)
+  case antigravity(AntigravityOutputParser)
 
   public static func forProvider(_ provider: AgentProvider) -> ProviderParser {
     switch provider {
@@ -1482,6 +1718,7 @@ public enum ProviderParser: Sendable {
     case .kimi: .kimi(KimiOutputParser())
     case .openCode: .openCode(OpenCodeOutputParser())
     case .pi: .pi(PiOutputParser())
+    case .antigravity: .antigravity(AntigravityOutputParser())
     case .grok: .claude(ClaudeOutputParser())
     case .shell: .markers
     }
@@ -1500,6 +1737,11 @@ public enum ProviderParser: Sendable {
       // Pi normally settles explicitly; this covers a process that died before it could.
       let events = parser.finish()
       self = .pi(parser)
+      return events
+    case .antigravity(var parser):
+      // agy closes with a result record; this covers a process that died before it could.
+      let events = parser.finish()
+      self = .antigravity(parser)
       return events
     default:
       return []
@@ -1543,6 +1785,10 @@ public enum ProviderParser: Sendable {
     case .pi(var parser):
       let events = parser.ingest(line: line, object: object)
       self = .pi(parser)
+      return events
+    case .antigravity(var parser):
+      let events = parser.ingest(line: line, object: object)
+      self = .antigravity(parser)
       return events
     }
   }

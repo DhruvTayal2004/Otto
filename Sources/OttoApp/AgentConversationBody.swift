@@ -2753,6 +2753,7 @@ struct AgentConversationBody: View {
     case .kimi: "Kimi"
     case .openCode: "OpenCode"
     case .pi: "Pi"
+    case .antigravity: "Antigravity"
     case .grok: "Grok"
     case .shell: node.displayName
     }

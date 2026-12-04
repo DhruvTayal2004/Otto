@@ -448,6 +448,8 @@ struct AgentDefaultsSettingsView: View {
     AgentPermissionMode.workspaceWrite.rawValue
   @AppStorage(OttoPreferenceKey.piPermissionMode) private var piPermission =
     AgentPermissionMode.workspaceWrite.rawValue
+  @AppStorage(OttoPreferenceKey.antigravityPermissionMode) private var antigravityPermission =
+    AgentPermissionMode.workspaceWrite.rawValue
   @AppStorage(OttoPreferenceKey.grokPermissionMode) private var grokPermission =
     AgentPermissionMode.workspaceWrite.rawValue
   @AppStorage(OttoPreferenceKey.shellPermissionMode) private var shellPermission =
@@ -575,6 +577,7 @@ struct AgentDefaultsSettingsView: View {
         permissionPicker("Kimi", selection: $kimiPermission)
         permissionPicker("OpenCode", selection: $openCodePermission)
         permissionPicker("Pi", selection: $piPermission)
+        permissionPicker("Antigravity", selection: $antigravityPermission)
         permissionPicker("Grok", selection: $grokPermission)
         permissionPicker("Shell", selection: $shellPermission)
         Text(

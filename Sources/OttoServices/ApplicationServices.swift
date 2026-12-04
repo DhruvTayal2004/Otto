@@ -2572,6 +2572,7 @@ public final class ApplicationServices: ObservableObject {
     case .kimi: KimiAdapter()
     case .openCode: OpenCodeAdapter()
     case .pi: PiAdapter()
+    case .antigravity: AntigravityAdapter()
     case .grok: GrokAdapter()
     case .shell: nil
     }

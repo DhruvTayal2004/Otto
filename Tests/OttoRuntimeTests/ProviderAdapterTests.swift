@@ -1022,6 +1022,155 @@ struct ProviderAdapterTests {
     #expect(garbled.state == .untested)
   }
 
+  @Test("Antigravity runs headless stream JSON with explicit session permissions and Otto's MCP")
+  func antigravityLaunchSpecification() async throws {
+    let stub = try stubProvider(named: "agy", version: "1.5.24")
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let adapter = AntigravityAdapter(executablePath: stub.path)
+    let workspace = FileManager.default.temporaryDirectory.appending(
+      path: "otto-agy-workspace-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: workspace) }
+
+    switch await adapter.detectInstallation() {
+    case .installed(let path, let version):
+      #expect(path == stub.path)
+      #expect(
+        ProviderCompatibilityPolicy.evaluate(provider: .antigravity, reportedVersion: version)
+          .state == .supported)
+    case .missing(let remediation):
+      Issue.record("stub agy should be detected: \(remediation)")
+    }
+    #expect(await adapter.availableModels().isEmpty)
+
+    let launch = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(
+        workspacePath: workspace.path,
+        prompt: "Add authentication coverage.",
+        model: "gemini-4-neon-high",
+        ottoMCPExecutable: "/opt/otto/otto-mcp",
+        profileInstructions: "You are Beck, the release engineer.",
+        memoryBootstrap: "# Otto agent bootstrap"
+      ))
+    #expect(launch.arguments.starts(with: ["--output-format", "stream-json"]))
+    let modelIndex = try #require(launch.arguments.firstIndex(of: "--model"))
+    #expect(launch.arguments[modelIndex + 1] == "gemini-4-neon-high")
+    // Workspace-write: sandboxed commands run unprompted, writes are allowed in the workspace
+    // only, and nothing is auto-approved wholesale.
+    #expect(launch.arguments.contains("--sandbox"))
+    #expect(!launch.arguments.contains("--dangerously-skip-permissions"))
+    let settings = try sessionSettings(launch)
+    #expect(settings["toolPermission"] as? String == "proceed-in-sandbox")
+    let permissions = try #require(settings["permissions"] as? [String: [String]])
+    let allow = try #require(permissions["allow"])
+    #expect(allow.contains("mcp(otto/*)"))
+    #expect(allow.contains("read_file(*)"))
+    #expect(allow.contains("write_file(\(workspace.path))"))
+    // The temporary directory sits behind /var -> /private/var, and agy checks resolved paths.
+    #expect(allow.contains("write_file(\(workspace.resolvingSymlinksInPath().path))"))
+    #expect(!allow.contains("write_file(*)"))
+    #expect(!allow.contains("command(*)"))
+    #expect(permissions["deny"] == nil)
+
+    // agy has no system-prompt flag: guidance, profile and bootstrap lead the first prompt.
+    #expect(launch.arguments[launch.arguments.count - 2] == "--print")
+    let prompt = try #require(launch.arguments.last)
+    #expect(prompt.contains("browser.open"))
+    #expect(prompt.contains("You are Beck, the release engineer."))
+    #expect(prompt.contains("# Otto agent bootstrap"))
+    #expect(prompt.hasSuffix("Add authentication coverage."))
+    #expect(launch.workingDirectory == workspace.path)
+
+    // The bridge entry carries a command and no env or token: the server inherits agy's
+    // environment, so the file is identical for every node.
+    let file = workspace.appending(path: ".agents/mcp_config.json")
+    let root = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let servers = try #require(root["mcpServers"] as? [String: Any])
+    let otto = try #require(servers["otto"] as? [String: Any])
+    #expect(otto["command"] as? String == "/opt/otto/otto-mcp")
+    #expect(otto["timeoutSeconds"] as? Int == -1)
+    // The one env value is a constant asking the bridge for dot-free tool names.
+    #expect(otto["env"] as? [String: String] == ["OTTO_MCP_PLAIN_TOOL_NAMES": "1"])
+    #expect(prompt.contains("browser.open is the otto tool browser_open"))
+
+    // A user-authored server in the same file survives re-registration untouched.
+    var edited = root
+    var editedServers = servers
+    editedServers["docs"] = ["serverUrl": "https://example.com/mcp"]
+    edited["mcpServers"] = editedServers
+    try JSONSerialization.data(withJSONObject: edited).write(to: file)
+    _ = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(
+        workspacePath: workspace.path, prompt: "Again.", ottoMCPExecutable: "/opt/otto/otto-mcp"))
+    let rewritten = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let rewrittenServers = try #require(rewritten["mcpServers"] as? [String: Any])
+    #expect(
+      (rewrittenServers["docs"] as? [String: String])?["serverUrl"] == "https://example.com/mcp")
+    #expect(rewrittenServers["otto"] != nil)
+
+    // Read-only plans, and denies writes and commands outright; resume is by conversation id,
+    // and a resumed turn does not repeat the profile or the bootstrap.
+    let readOnly = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(
+        workspacePath: workspace.path, prompt: "Look around.", permissionMode: .readOnly,
+        resumeSessionID: "3ab417af-e35b-4a01-92f9-d026c9b62e73",
+        profileInstructions: "You are Beck, the release engineer.",
+        memoryBootstrap: "# Otto agent bootstrap"))
+    let modeIndex = try #require(readOnly.arguments.firstIndex(of: "--mode"))
+    #expect(readOnly.arguments[modeIndex + 1] == "plan")
+    #expect(!readOnly.arguments.contains("--sandbox"))
+    let conversationIndex = try #require(readOnly.arguments.firstIndex(of: "--conversation"))
+    #expect(readOnly.arguments[conversationIndex + 1] == "3ab417af-e35b-4a01-92f9-d026c9b62e73")
+    let readOnlyPermissions = try #require(
+      try sessionSettings(readOnly)["permissions"] as? [String: [String]])
+    #expect(readOnlyPermissions["deny"] == ["write_file(*)", "command(*)"])
+    #expect(readOnlyPermissions["allow"]?.contains { $0.hasPrefix("write_file") } == false)
+    let resumedPrompt = try #require(readOnly.arguments.last)
+    #expect(resumedPrompt.contains("browser.open"))
+    #expect(!resumedPrompt.contains("You are Beck"))
+    #expect(!resumedPrompt.contains("# Otto agent bootstrap"))
+
+    // Unrestricted is agy's own skip-permissions switch, with no rule list to second-guess it.
+    let unrestricted = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(
+        workspacePath: workspace.path, prompt: "Ship it.", permissionMode: .unrestricted))
+    #expect(unrestricted.arguments.contains("--dangerously-skip-permissions"))
+    #expect(!unrestricted.arguments.contains("--settings"))
+
+    // Interactive launches open agy's own TUI: no print mode and no output format.
+    let interactive = try await adapter.buildLaunchSpec(
+      AgentLaunchRequest(workspacePath: workspace.path, ottoMCPExecutable: "/opt/otto/otto-mcp"))
+    #expect(!interactive.arguments.contains("--print"))
+    #expect(!interactive.arguments.contains("--output-format"))
+  }
+
+  private func sessionSettings(_ launch: ProcessLaunchSpec) throws -> [String: Any] {
+    let index = try #require(launch.arguments.firstIndex(of: "--settings"))
+    return try #require(
+      try JSONSerialization.jsonObject(with: Data(launch.arguments[index + 1].utf8))
+        as? [String: Any])
+  }
+
+  @Test("agy model rows become slug ids with their labels")
+  func parsesAntigravityModels() {
+    let output = """
+      Fetching available models...
+      gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)
+      gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)
+      gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)
+      """
+    let models = AntigravityAdapter.parseModels(output)
+    #expect(models.map(\.id) == ["gemini-4-hydrogen-high", "gemini-4-neon-xhigh"])
+    #expect(models.first?.displayName == "Gemini 4 Hydrogen (High)")
+    // A signed-out CLI prints a hint instead of rows.
+    #expect(
+      AntigravityAdapter.parseModels(
+        "Fetching available models...\nError: Please sign in to view available models."
+      ).isEmpty)
+  }
+
   @Test("Pi runs stream JSON, trust a project mcp.json naming Otto, and carry Otto guidance")
   func piLaunchSpecification() async throws {
     let stub = try stubProvider(named: "pi", version: "1.4.0")

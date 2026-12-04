@@ -304,6 +304,10 @@ public struct ProviderAccountIsolation: Equatable, Sendable {
           "APPEND_SYSTEM.md", "extensions", "skills", "prompts", "themes",
         ]
       )
+    case .antigravity:
+      // agy keeps its Google sign-in in the macOS keychain under one fixed item and has no
+      // relocatable home, so there is a single account: the one signed in with `agy` itself.
+      ProviderAccountIsolation()
     case .cursor:
       // cursor-agent has no relocatable home; a per-account API key is the only isolation.
       ProviderAccountIsolation(apiKeyVariable: "CURSOR_API_KEY")
@@ -330,6 +334,7 @@ extension AgentProvider {
     case .kimi: "kimi"
     case .openCode: "opencode"
     case .pi: "pi"
+    case .antigravity: "antigravity"
     case .shell: "shell"
     }
   }

@@ -163,7 +163,8 @@ public struct AgentSetPermissionDefaultTool: OttoTool {
     inputSchema: .objectSchema(
       properties: [
         "provider": .stringSchema(
-          description: "claudeCode, codex, cursor, grok, hermes, kimi, openCode, pi, or shell"),
+          description:
+            "claudeCode, codex, cursor, grok, hermes, kimi, openCode, pi, antigravity, or shell"),
         "permissionMode": .stringSchema(description: "readOnly, workspaceWrite, or unrestricted"),
       ],
       required: ["provider", "permissionMode"]
@@ -231,6 +232,7 @@ public func permissionKey(_ provider: AgentProvider) -> String {
   case .kimi: OttoPreferenceKey.kimiPermissionMode
   case .openCode: OttoPreferenceKey.openCodePermissionMode
   case .pi: OttoPreferenceKey.piPermissionMode
+  case .antigravity: OttoPreferenceKey.antigravityPermissionMode
   case .grok: OttoPreferenceKey.grokPermissionMode
   case .shell: OttoPreferenceKey.shellPermissionMode
   }

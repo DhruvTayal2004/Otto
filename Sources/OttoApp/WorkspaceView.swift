@@ -727,6 +727,15 @@ struct WorkspaceView: View {
         perform: { quickLaunchAgent(.pi) }
       ),
       PaletteQuickAction(
+        id: "agent.antigravity",
+        title: "New Antigravity session",
+        subtitle: "Start a new Google Antigravity conversation",
+        symbol: "arrow.up.forward.circle",
+        keywords: "antigravity agy google gemini agent ai chat launch spawn",
+        agentProvider: .antigravity,
+        perform: { quickLaunchAgent(.antigravity) }
+      ),
+      PaletteQuickAction(
         id: "agent.grok",
         title: "New Grok session",
         subtitle: "Start a new Grok conversation",
@@ -792,6 +801,7 @@ struct WorkspaceView: View {
       case .kimi: OttoPreferenceKey.kimiPermissionMode
       case .openCode: OttoPreferenceKey.openCodePermissionMode
       case .pi: OttoPreferenceKey.piPermissionMode
+      case .antigravity: OttoPreferenceKey.antigravityPermissionMode
       case .grok: OttoPreferenceKey.grokPermissionMode
       case .shell: OttoPreferenceKey.shellPermissionMode
       }
