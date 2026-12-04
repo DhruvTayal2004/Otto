@@ -299,10 +299,15 @@ extension ApplicationServices {
 
   /// Recipes live in `policy.json`: a credential-shaped argument is refused, never stored.
   nonisolated static func checkRecipeHoldsNoSecret(_ recipe: ProactiveMCPPollRecipe) throws {
-    let values =
-      Array(recipe.arguments.values) + Array(recipe.arguments.keys)
-      + (recipe.container.map { Array($0.arguments.values) + Array($0.arguments.keys) } ?? [])
-      + [recipe.filter?.channel, recipe.filter?.containsText].compactMap { $0 }
+    // Built up in steps: Xcode 26.3 cannot type-check the one-expression form in time.
+    var values: [String] = Array(recipe.arguments.values)
+    values += Array(recipe.arguments.keys)
+    if let container = recipe.container {
+      values += Array(container.arguments.values)
+      values += Array(container.arguments.keys)
+    }
+    if let channel = recipe.filter?.channel { values.append(channel) }
+    if let text = recipe.filter?.containsText { values.append(text) }
     for value in values
     where ProactiveSanitizer.redact(value) != value || MemorySecretScanner.firstSecretMarker(in: value) != nil {
       throw ProactiveCheckError(
