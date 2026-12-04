@@ -244,7 +244,8 @@ public struct HarnessRunner: Sendable {
       session.inFlightCheckpoint = nil
       let reason =
         error is CancellationError
-        ? "it was stopped" : (error.localizedDescription.isEmpty ? "an error" : error.localizedDescription)
+        ? "it was stopped"
+        : (error.localizedDescription.isEmpty ? "an error" : error.localizedDescription)
       Self.appendNote(checkpoint.interruptionNote(reason: reason), to: &session)
       try? await sessionStore.save(session)
       throw error
@@ -460,7 +461,7 @@ public struct HarnessRunner: Sendable {
             streamed.set()
             onEvent(.textDelta(delta))
           })
-      } catch where attempt < retryDelays.count && Self.isDroppedConnection(error) {
+      } catch  where attempt < retryDelays.count && Self.isDroppedConnection(error) {
         // The repeat streams its reply from the start; drop what this attempt already showed.
         if streamed.isSet { onEvent(.streamedTextDiscarded) }
         try await Task.sleep(for: retryDelays[attempt])

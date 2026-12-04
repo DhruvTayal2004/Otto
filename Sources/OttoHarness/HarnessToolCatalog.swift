@@ -170,7 +170,8 @@ public actor HarnessToolCatalog: HarnessToolSet {
   static func summary(_ description: String) -> String {
     let firstLine =
       description.split(whereSeparator: \.isNewline).first.map(String.init) ?? description
-    let sentence = firstLine.range(of: ". ").map { String(firstLine[..<$0.lowerBound]) + "." }
+    let sentence =
+      firstLine.range(of: ". ").map { String(firstLine[..<$0.lowerBound]) + "." }
       ?? firstLine
     return sentence.count > 110 ? String(sentence.prefix(107)) + "…" : sentence
   }

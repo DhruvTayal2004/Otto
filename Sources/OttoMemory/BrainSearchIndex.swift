@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(SQLite3)
   import SQLite3
 #else
@@ -251,7 +252,8 @@ final class BrainSearchIndex {
     var seen = Set<String>()
     var terms: [String] = []
     for token in searchableText(query).split(whereSeparator: { $0.isWhitespace }) {
-      let term = String(token.replacingOccurrences(of: "\"", with: "").prefix(maximumTermCharacters))
+      let term = String(
+        token.replacingOccurrences(of: "\"", with: "").prefix(maximumTermCharacters))
       let key = term.lowercased().trimmingCharacters(in: .punctuationCharacters)
       // A term of punctuation alone tokenises to nothing and matches nothing.
       guard !key.isEmpty, seen.insert(key).inserted else { continue }

@@ -14,7 +14,8 @@ struct HarnessReliabilityTests {
       providerContinuation: .string("r\(index)"), text: "Let me check \(index)…",
       toolCalls: [
         HarnessToolCall(
-          id: "call-\(index)", name: "notes_read", arguments: .object(["n": .number(Double(index))]))
+          id: "call-\(index)", name: "notes_read", arguments: .object(["n": .number(Double(index))])
+        )
       ])
   }
 
@@ -336,7 +337,8 @@ actor HandlerBackend: HarnessModelBackend {
   private let handler: @Sendable (HarnessBackendRequest, Int) throws -> HarnessBackendResponse
   private(set) var requests: [HarnessBackendRequest] = []
 
-  init(_ handler: @escaping @Sendable (HarnessBackendRequest, Int) throws -> HarnessBackendResponse) {
+  init(_ handler: @escaping @Sendable (HarnessBackendRequest, Int) throws -> HarnessBackendResponse)
+  {
     self.handler = handler
   }
 

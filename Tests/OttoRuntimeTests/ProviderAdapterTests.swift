@@ -1347,7 +1347,8 @@ struct ProviderAdapterTests {
 
     let run = try await adapter.buildLaunchSpec(
       AgentLaunchRequest(workspacePath: workspace, prompt: "Hi", model: "google/gemini-4-neon"))
-    #expect(run.arguments.starts(with: ["run", "--format", "json", "--model", "google/gemini-4-neon"]))
+    #expect(
+      run.arguments.starts(with: ["run", "--format", "json", "--model", "google/gemini-4-neon"]))
     #expect(run.environment["OPENCODE_CONFIG_CONTENT"]?.contains("gemini") != true)
 
     // OpenCode 1 keeps the flag it has always accepted.
@@ -1918,14 +1919,14 @@ struct ProviderAdapterTests {
     let rejection =
       rejectsModelFlags
       ? """
-        for argument in "$@"; do
-          case "$argument" in
-            --verbose|--refresh)
-              echo "Unrecognized flag: $argument in command opencode models" >&2
-              exit 1 ;;
-          esac
-        done
-        """ : ""
+      for argument in "$@"; do
+        case "$argument" in
+          --verbose|--refresh)
+            echo "Unrecognized flag: $argument in command opencode models" >&2
+            exit 1 ;;
+        esac
+      done
+      """ : ""
     let script = """
       #!/bin/sh
       if [ "$1" = "--version" ]; then echo "\(version)"; exit 0; fi

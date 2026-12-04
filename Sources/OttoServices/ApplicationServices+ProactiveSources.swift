@@ -53,7 +53,9 @@ extension ApplicationServices {
       } else {
         state = watcher.enabled ? .enabled : .disabledByUser
       }
-      let descriptor = connectors.first { $0.id == key || ProactiveSourceKey.connector($0.id) == key }
+      let descriptor = connectors.first {
+        $0.id == key || ProactiveSourceKey.connector($0.id) == key
+      }
       rows.append(
         ProactiveSourceStatus(
           sourceKey: key,
@@ -119,7 +121,8 @@ extension ApplicationServices {
     if key.hasPrefix("mcp:") {
       guard let server = proactiveMCPServers().first(where: { $0.sourceKey == key }) else {
         throw ProactiveCheckError(
-          "No configured MCP server is called \(ProactiveSanitizer.clean(String(key.dropFirst(4)), limit: 60)).")
+          "No configured MCP server is called \(ProactiveSanitizer.clean(String(key.dropFirst(4)), limit: 60))."
+        )
       }
       guard let transport = server.transport, server.pollable else {
         throw ProactiveCheckError(
@@ -211,10 +214,13 @@ extension ApplicationServices {
     // Consent is checked again at read time, not only when the watcher was made.
     guard policy.isWatching([sourceKey]),
       policy.allowsExternal([sourceKey, ProactiveSourceKey.connector(sourceKey)])
-    else { throw ProactiveCheckError("Otto reads \(server.displayName) only after you turn it on.") }
-    return try await ProactiveMCPPoller(client: proactive.mcpClient, sourceName: server.displayName).poll(
-      transport, toolName: tool, arguments: arguments, container: container,
-      filter: policy.mcpRecipes[sourceKey]?.filter)
+    else {
+      throw ProactiveCheckError("Otto reads \(server.displayName) only after you turn it on.")
+    }
+    return try await ProactiveMCPPoller(client: proactive.mcpClient, sourceName: server.displayName)
+      .poll(
+        transport, toolName: tool, arguments: arguments, container: container,
+        filter: policy.mcpRecipes[sourceKey]?.filter)
   }
 
   /// The resolver's best feed recipe for `tools`, if they make a feed.
@@ -238,7 +244,8 @@ extension ApplicationServices {
     let servers = proactiveMCPServers()
     if sourceKey == nil { await catalog.retain(Set(servers.map(\.sourceKey))) }
     let policy = await runtime.policy.policy
-    var stale: [(ProactiveMCPServerConfig, ProactiveMCPTransport, String, ProactiveMCPCatalogEntry?)] = []
+    var stale:
+      [(ProactiveMCPServerConfig, ProactiveMCPTransport, String, ProactiveMCPCatalogEntry?)] = []
     for server in servers where sourceKey == nil || server.sourceKey == sourceKey {
       guard let transport = server.transport, server.pollable else { continue }
       let fingerprint = ProactiveMCPCatalogEntry.fingerprint(for: server)
@@ -270,7 +277,8 @@ extension ApplicationServices {
             let entry: ProactiveMCPCatalogEntry
             do {
               let tools = try await client.listTools(transport)
-              let resolution = ProactiveMCPRecipeResolver.resolve(serverName: server.name, tools: tools)
+              let resolution = ProactiveMCPRecipeResolver.resolve(
+                serverName: server.name, tools: tools)
               entry = ProactiveMCPCatalogEntry(
                 role: resolution.role, recipe: resolution.recipe, checkedAt: now,
                 fingerprint: fingerprint)
@@ -309,7 +317,9 @@ extension ApplicationServices {
     if let channel = recipe.filter?.channel { values.append(channel) }
     if let text = recipe.filter?.containsText { values.append(text) }
     for value in values
-    where ProactiveSanitizer.redact(value) != value || MemorySecretScanner.firstSecretMarker(in: value) != nil {
+    where ProactiveSanitizer.redact(value) != value
+      || MemorySecretScanner.firstSecretMarker(in: value) != nil
+    {
       throw ProactiveCheckError(
         "That argument looks like a credential. Otto never stores credentials in its watch policy.")
     }

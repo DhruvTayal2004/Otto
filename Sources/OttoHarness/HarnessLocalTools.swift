@@ -128,7 +128,8 @@ public struct HarnessLocalTools: HarnessToolExecutor {
         inputSchema: schema(
           [
             "command": field("string", "Command line, run with /bin/zsh -c."),
-            "working_directory": field("string", "Directory to run in (default: working directory)."),
+            "working_directory": field(
+              "string", "Directory to run in (default: working directory)."),
             "timeout_seconds": field("integer", "Timeout in seconds (default 30, max 120)."),
           ], required: ["command"])),
     ]
@@ -308,7 +309,8 @@ public struct HarnessLocalTools: HarnessToolExecutor {
       updated = original.replacingCharacters(in: range, with: new)
     }
     try Data(updated.utf8).write(to: url, options: .atomic)
-    return "Edited \(url.path) (\(replaceAll ? occurrences : 1) replacement\(replaceAll && occurrences != 1 ? "s" : ""))."
+    return
+      "Edited \(url.path) (\(replaceAll ? occurrences : 1) replacement\(replaceAll && occurrences != 1 ? "s" : ""))."
   }
 
   private func writeFile(_ arguments: Arguments) throws -> String {

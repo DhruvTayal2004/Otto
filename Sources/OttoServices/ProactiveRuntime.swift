@@ -186,7 +186,8 @@ public actor ProactivePushBridge {
     }
     self.deliver = deliver
     if let fileURL,
-      let saved = WorkspaceJSONFile.loadRecovering(Ledger.self, from: fileURL, fileManager: .default)
+      let saved = WorkspaceJSONFile.loadRecovering(
+        Ledger.self, from: fileURL, fileManager: .default)
     {
       ledger = saved
     }

@@ -45,7 +45,8 @@ struct ProactiveEngineTests {
   private let base = Date(timeIntervalSince1970: 1_790_000_000)
 
   private func suggestion(
-    _ title: String, source: String = "GitHub · acme/api", kind: ProactiveWatcherKind? = .githubRepo,
+    _ title: String, source: String = "GitHub · acme/api",
+    kind: ProactiveWatcherKind? = .githubRepo,
     fingerprint: String? = nil, urgency: ProactiveUrgency = .normal, at: Date
   ) -> ProactiveSuggestion {
     ProactiveSuggestion(
@@ -69,7 +70,8 @@ struct ProactiveEngineTests {
       return
     }
     let sameSignal = try await store.propose(
-      suggestion("Different words", fingerprint: "gh:42", at: base), now: base.addingTimeInterval(60))
+      suggestion("Different words", fingerprint: "gh:42", at: base),
+      now: base.addingTimeInterval(60))
     #expect(sameSignal == .duplicate(existingID: admitted.id))
     let sameTitle = try await store.propose(
       suggestion("  new ISSUE   #42!", at: base), now: base.addingTimeInterval(120))
@@ -93,8 +95,9 @@ struct ProactiveEngineTests {
     let root = root()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = ProactiveSuggestionStore(workspacePath: root.path)
-    guard case .admitted(let noisy) = try await store.propose(
-      suggestion("3 new issues", at: base), now: base)
+    guard
+      case .admitted(let noisy) = try await store.propose(
+        suggestion("3 new issues", at: base), now: base)
     else {
       Issue.record("expected admission")
       return
@@ -120,8 +123,10 @@ struct ProactiveEngineTests {
     }
 
     // A plain dismissal learns nothing.
-    guard case .admitted(let plain) = try await store.propose(
-      suggestion("Weekly numbers", source: "Home · KPIs", kind: .homeCardDelta, at: base), now: base)
+    guard
+      case .admitted(let plain) = try await store.propose(
+        suggestion("Weekly numbers", source: "Home · KPIs", kind: .homeCardDelta, at: base),
+        now: base)
     else {
       Issue.record("expected admission")
       return
@@ -130,8 +135,9 @@ struct ProactiveEngineTests {
     #expect(await store.suppressionRules.count == 1)
 
     // Keyword rules only block suggestions mentioning the keyword.
-    guard case .admitted(let deps) = try await store.propose(
-      suggestion("Dependabot bump lodash", source: "GitHub · acme/web", at: base), now: base)
+    guard
+      case .admitted(let deps) = try await store.propose(
+        suggestion("Dependabot bump lodash", source: "GitHub · acme/web", at: base), now: base)
     else {
       Issue.record("expected admission")
       return
@@ -142,8 +148,9 @@ struct ProactiveEngineTests {
     {
       Issue.record("keyword rule should block")
     }
-    guard case .admitted = try await store.propose(
-      suggestion("Crash on launch", source: "GitHub · acme/web", at: base), now: base)
+    guard
+      case .admitted = try await store.propose(
+        suggestion("Crash on launch", source: "GitHub · acme/web", at: base), now: base)
     else {
       Issue.record("keyword rule should not block unrelated titles")
       return
@@ -191,11 +198,13 @@ struct ProactiveEngineTests {
     let root = root()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = ProactiveSuggestionStore(workspacePath: root.path)
-    guard case .admitted(let prompt) = try await store.propose(
-      ProactiveSuggestion(
-        title: "Triage new issues", reason: "Three arrived.", source: "GitHub · acme/api",
-        proposedAction: .runPrompt(agent: "Coda", prompt: "Triage acme/api issues"), createdAt: base),
-      now: base)
+    guard
+      case .admitted(let prompt) = try await store.propose(
+        ProactiveSuggestion(
+          title: "Triage new issues", reason: "Three arrived.", source: "GitHub · acme/api",
+          proposedAction: .runPrompt(agent: "Coda", prompt: "Triage acme/api issues"),
+          createdAt: base),
+        now: base)
     else {
       Issue.record("expected admission")
       return
@@ -211,11 +220,13 @@ struct ProactiveEngineTests {
       try await store.promoteToRoutineBlueprint(id: prompt.id, now: self.base)
     }
 
-    guard case .admitted(let routine) = try await store.propose(
-      ProactiveSuggestion(
-        title: "Watch signups", reason: "Signups dipped.", source: "Home",
-        proposedAction: .createRoutine(name: "Signup check", cron: "0 8 * * *", prompt: "Check signups"),
-        createdAt: base), now: base)
+    guard
+      case .admitted(let routine) = try await store.propose(
+        ProactiveSuggestion(
+          title: "Watch signups", reason: "Signups dipped.", source: "Home",
+          proposedAction: .createRoutine(
+            name: "Signup check", cron: "0 8 * * *", prompt: "Check signups"),
+          createdAt: base), now: base)
     else {
       Issue.record("expected admission")
       return
@@ -247,8 +258,9 @@ struct ProactiveEngineTests {
     let root = root()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = ProactiveSuggestionStore(workspacePath: root.path)
-    guard case .admitted(let first) = try await store.propose(
-      suggestion("Noisy", at: base), now: base)
+    guard
+      case .admitted(let first) = try await store.propose(
+        suggestion("Noisy", at: base), now: base)
     else {
       Issue.record("expected admission")
       return
@@ -293,7 +305,11 @@ struct ProactiveEngineTests {
     ]
     var prs = issues
     prs[1] = "pr"
-    await runner.set(issues, .init(exitCode: 0, stdout: #"[{"number":40,"title":"Old","url":"https://github.com/acme/api/issues/40"}]"#))
+    await runner.set(
+      issues,
+      .init(
+        exitCode: 0,
+        stdout: #"[{"number":40,"title":"Old","url":"https://github.com/acme/api/issues/40"}]"#))
     await runner.set(prs, .init(exitCode: 0, stdout: "[]"))
 
     let store = ProactiveWatcherStore(workspacePath: root.path)
@@ -386,7 +402,8 @@ struct ProactiveEngineTests {
     #expect(try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(240)).isEmpty)
     #expect(await store.watcher(id: watcher.id)?.lastSignalFingerprint == nil)
     await runner.set(ahead, .init(exitCode: 0, stdout: "2\n"))
-    #expect(try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(300)).count == 1)
+    #expect(
+      try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(300)).count == 1)
   }
 
   @Test("Home card: a 20%+ drop is raised once; small moves and unchanged polls are silent")
@@ -429,13 +446,17 @@ struct ProactiveEngineTests {
     #expect(crash.first?.urgency == .urgent)
 
     // Stale after 24h: raised once while it stays stale.
-    let stale = try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(7200 + 90_000))
+    let stale = try await engine.runWatcher(
+      id: watcher.id, now: base.addingTimeInterval(7200 + 90_000))
     #expect(stale.map(\.title) == ["KPIs has not updated in a while"])
-    #expect(try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(7200 + 95_000)).isEmpty)
+    #expect(
+      try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(7200 + 95_000))
+        .isEmpty)
 
     // A missing card is an error on the watcher, not a crash.
     await box.set(nil)
-    #expect(try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(200_000)).isEmpty)
+    #expect(
+      try await engine.runWatcher(id: watcher.id, now: base.addingTimeInterval(200_000)).isEmpty)
     #expect(await store.watcher(id: watcher.id)?.lastError?.contains("no longer exists") == true)
   }
 
@@ -447,7 +468,8 @@ struct ProactiveEngineTests {
     let sink = SignalSink()
     let engine = ProactiveWatcherEngine(
       store: store, checkers: [MacWakeWatcherChecker()], onSignals: { await sink.add($0) })
-    let watcher = try await store.add(ProactiveWatcher(name: "Welcome back", kind: .macWake, createdAt: base))
+    let watcher = try await store.add(
+      ProactiveWatcher(name: "Welcome back", kind: .macWake, createdAt: base))
 
     // Wake watchers never poll.
     #expect(await engine.runDueWatchers(now: base).isEmpty)
@@ -462,8 +484,10 @@ struct ProactiveEngineTests {
 
     let shortBreak = back.addingTimeInterval(3600)
     #expect(
-      await engine.recordReturn(awaySince: shortBreak, returnedAt: shortBreak.addingTimeInterval(600))
-        .isEmpty)
+      await engine.recordReturn(
+        awaySince: shortBreak, returnedAt: shortBreak.addingTimeInterval(600)
+      )
+      .isEmpty)
     #expect(await sink.batches.count == 1)
   }
 
@@ -536,7 +560,8 @@ struct ProactiveEngineTests {
     }
 
     let repo = try ProactiveToolSupport.watcher(
-      from: ProactiveCreateWatcherInput(name: "API", kind: "github", target: "acme/api", intervalMinutes: 1),
+      from: ProactiveCreateWatcherInput(
+        name: "API", kind: "github", target: "acme/api", intervalMinutes: 1),
       now: base)
     #expect(repo.kind == .githubRepo)
     #expect(repo.intervalSeconds == 300)

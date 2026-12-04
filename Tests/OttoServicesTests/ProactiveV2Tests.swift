@@ -316,7 +316,8 @@ struct ProactiveV2ModelTests {
       Set(first.created)
         == [
           ProactiveSourceKey.wake, ProactiveSourceKey.git(folder),
-          ProactiveSourceKey.github("acme/atlas"), ProactiveSourceKey.home(inventory.homeCards[0].id),
+          ProactiveSourceKey.github("acme/atlas"),
+          ProactiveSourceKey.home(inventory.homeCards[0].id),
           ProactiveSourceKey.connector("gmail:1111"),
         ], "Local sources and external feeds are watched by default (v2.2)")
     #expect(first.availableForOptIn.isEmpty)
@@ -498,9 +499,13 @@ struct ProactiveV2ModelTests {
 
     // Without a provider it is fully deterministic.
     let plain = ProactiveSynthesizer()
-    let a = await plain.suggestion(for: atlasSignals, projectID: atlas.id, projectName: "Atlas", now: now)
-    let b = await plain.suggestion(for: atlasSignals, projectID: atlas.id, projectName: "Atlas", now: now)
-    #expect(a?.title == b?.title && a?.reason == b?.reason && a?.signalFingerprint == b?.signalFingerprint)
+    let a = await plain.suggestion(
+      for: atlasSignals, projectID: atlas.id, projectName: "Atlas", now: now)
+    let b = await plain.suggestion(
+      for: atlasSignals, projectID: atlas.id, projectName: "Atlas", now: now)
+    #expect(
+      a?.title == b?.title && a?.reason == b?.reason && a?.signalFingerprint == b?.signalFingerprint
+    )
     #expect(a?.title == "Atlas: 3 related updates from Git, GitHub and Gmail")
   }
 
@@ -563,14 +568,17 @@ struct ProactiveV2Tests {
     let report = await runtime.reconcileAutoTap()
     #expect(report.created.contains(ProactiveSourceKey.git(folder)))
     #expect(report.created.contains(ProactiveSourceKey.github("acme/atlas")))
-    #expect(report.created.contains(ProactiveSourceKey.connector("gmail:1111")), "feeds are on by default")
+    #expect(
+      report.created.contains(ProactiveSourceKey.connector("gmail:1111")), "feeds are on by default"
+    )
     #expect(!report.availableForOptIn.contains(ProactiveSourceKey.connector("gmail:1111")))
     let status = try await services.enableProactiveSource(
       sourceKey: ProactiveSourceKey.connector("gmail:1111"))
     #expect(status.state == .enabled)
-    #expect(await services.proactiveWatchers.watchers.contains {
-      $0.config.sourceKey == ProactiveSourceKey.connector("gmail:1111") && $0.enabled
-    })
+    #expect(
+      await services.proactiveWatchers.watchers.contains {
+        $0.config.sourceKey == ProactiveSourceKey.connector("gmail:1111") && $0.enabled
+      })
     let tagged = await services.proactiveWatchers.watchers.filter { $0.projectID == project.id }
     #expect(tagged.count == 2)
     #expect(await runtime.reconcileAutoTap().created.isEmpty)
@@ -589,7 +597,8 @@ struct ProactiveV2Tests {
     let clock = TestClock(at(hour: 12))
     runtime.clock = { clock.now }
     await reader.set([ProactiveConnectorItem(id: "a", title: "Hello")])
-    _ = try await services.enableProactiveSource(sourceKey: ProactiveSourceKey.connector("gmail:1111"))
+    _ = try await services.enableProactiveSource(
+      sourceKey: ProactiveSourceKey.connector("gmail:1111"))
 
     for minute in [0, 11, 22, 33] {
       clock.now = at(hour: 12, minute: minute)
@@ -620,7 +629,8 @@ struct ProactiveV2Tests {
     defer { try? FileManager.default.removeItem(at: root) }
     let atlasFolder = root.appending(path: "atlas").path
     try FileManager.default.createDirectory(atPath: atlasFolder, withIntermediateDirectories: true)
-    let atlas = try services.conversationProjects.create(name: "Atlas", sourceFolders: [atlasFolder])
+    let atlas = try services.conversationProjects.create(
+      name: "Atlas", sourceFolders: [atlasFolder])
     let borealis = try services.conversationProjects.create(name: "Borealis")
     let runtime = services.proactive
     let now = at(hour: 10)
@@ -751,7 +761,8 @@ struct ProactiveV2Tests {
         ], now: now)
       if report.suppressed == 1 { break }
       let suggestion = try #require(await store.pendingProjectDigest(projectID: noisy.id, now: now))
-      try await services.dismissProactiveSuggestion(id: suggestion.id, suppressSimilar: false, now: now)
+      try await services.dismissProactiveSuggestion(
+        id: suggestion.id, suppressSimilar: false, now: now)
       dismissals += 1
       now = now.addingTimeInterval(60)
     }
@@ -776,7 +787,11 @@ struct ProactiveV2Tests {
 
     // More noise from the dismissed project is no longer raised; urgent still is.
     let quiet = await runtime.process(
-      [signal("Dirty tree 9", fingerprint: "git:noisy:9", projectID: noisy.id, projectName: "Noisy", at: now)],
+      [
+        signal(
+          "Dirty tree 9", fingerprint: "git:noisy:9", projectID: noisy.id, projectName: "Noisy",
+          at: now)
+      ],
       now: now)
     #expect(quiet.suppressed == 1 && quiet.suggestionsAdded == 0)
     let loud = await runtime.process(
@@ -894,7 +909,9 @@ struct ProactiveV2Tests {
 
       let center = NSWorkspace.shared.notificationCenter
       center.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
-      for _ in 0..<50 where runtime.awaySince == nil { try await Task.sleep(for: .milliseconds(20)) }
+      for _ in 0..<50 where runtime.awaySince == nil {
+        try await Task.sleep(for: .milliseconds(20))
+      }
       #expect(runtime.awaySince == at(hour: 8))
       clock.now = at(hour: 8, minute: 45)
       center.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
@@ -931,12 +948,14 @@ struct ProactiveV2Tests {
       Issue.record("expected a suggestion")
       return
     }
-    let promotion = try await services.promoteProactiveSuggestionToRoutine(id: readOnly.id, now: now)
+    let promotion = try await services.promoteProactiveSuggestionToRoutine(
+      id: readOnly.id, now: now)
     #expect(promotion.enabled)
     #expect(!promotion.preflight.isBlocking)
     let saved = try #require(services.routines.routine(id: promotion.routine.id))
     #expect(saved.enabled)
-    #expect(saved.trigger == .schedule(cron: ProactiveRoutineBlueprint.defaultCron, intervalSeconds: nil))
+    #expect(
+      saved.trigger == .schedule(cron: ProactiveRoutineBlueprint.defaultCron, intervalSeconds: nil))
     #expect(saved.instruction.contains("Summarise the new issues"))
     #expect(await store.suggestion(id: readOnly.id)?.status == .promoted)
     #expect(await services.proactive.learning.tallies.values.contains { $0.promoted == 1 })
@@ -957,7 +976,8 @@ struct ProactiveV2Tests {
       Issue.record("expected a suggestion")
       return
     }
-    let blocked = try await services.promoteProactiveSuggestionToRoutine(id: needsShell.id, now: now)
+    let blocked = try await services.promoteProactiveSuggestionToRoutine(
+      id: needsShell.id, now: now)
     #expect(blocked.routine.target == .spawnProfile(profileID: bot.id))
     #expect(blocked.preflight.isBlocking)
     #expect(!blocked.enabled)
@@ -983,11 +1003,15 @@ struct ProactiveV2Tests {
     let context = ToolContext(
       actorID: "otto-agent-test", scopes: [.agentRead, .canvasWrite], source: .agent,
       interactionPrivileges: [])
-    func call<Output: Decodable & Sendable>(_ name: String, _ input: some Encodable & Sendable, as: Output.Type)
+    func call<Output: Decodable & Sendable>(
+      _ name: String, _ input: some Encodable & Sendable, as: Output.Type
+    )
       async throws -> Output
     {
-      try await services.registry.call(name: name, input: try JSONValue.encode(input), context: context)
-        .decode(Output.self)
+      try await services.registry.call(
+        name: name, input: try JSONValue.encode(input), context: context
+      )
+      .decode(Output.self)
     }
 
     let cycle = try await call(
@@ -998,10 +1022,12 @@ struct ProactiveV2Tests {
     // An agent cannot opt Otto in to someone's mail; only the person can.
     await #expect(throws: (any Error).self) {
       _ = try await call(
-        "proactive.set_source_watching", ProactiveSetSourceWatchingInput(source: "Gmail", watching: true),
+        "proactive.set_source_watching",
+        ProactiveSetSourceWatchingInput(source: "Gmail", watching: true),
         as: ProactiveSetSourceWatchingOutput.self)
     }
-    _ = try await services.enableProactiveSource(sourceKey: ProactiveSourceKey.connector("gmail:1111"))
+    _ = try await services.enableProactiveSource(
+      sourceKey: ProactiveSourceKey.connector("gmail:1111"))
 
     var status = try await call(
       "proactive.auto_tap_status", ProactiveAutoTapStatusInput(),
@@ -1011,7 +1037,8 @@ struct ProactiveV2Tests {
     #expect(status.connectors.contains { $0.name == "Slack" && !$0.pollable })
 
     let off = try await call(
-      "proactive.set_source_watching", ProactiveSetSourceWatchingInput(source: "Gmail", watching: false),
+      "proactive.set_source_watching",
+      ProactiveSetSourceWatchingInput(source: "Gmail", watching: false),
       as: ProactiveSetSourceWatchingOutput.self)
     #expect(off.source == ProactiveSourceKey.connector("gmail:1111"))
     #expect(off.affectedWatchers == 1)
@@ -1032,7 +1059,8 @@ struct ProactiveV2Tests {
 
     let proposed = try await call(
       "proactive.propose_suggestion",
-      ProactiveProposeInput(title: "Try the new CLI", reason: "It shipped today.", actionPrompt: "Show me."),
+      ProactiveProposeInput(
+        title: "Try the new CLI", reason: "It shipped today.", actionPrompt: "Show me."),
       as: ProactiveProposeOutput.self)
     #expect(proposed.status == "added")
     let listed = try await call(

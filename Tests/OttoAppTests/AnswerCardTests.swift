@@ -73,7 +73,8 @@ struct AnswerCardTests {
 
   @Test("An answer card counts as the reply's visual")
   func cardIsVisual() {
-    let card = "```otto-card\n{\"title\":\"T\",\"metrics\":[{\"label\":\"A\",\"value\":\"1\"}]}\n```"
+    let card =
+      "```otto-card\n{\"title\":\"T\",\"metrics\":[{\"label\":\"A\",\"value\":\"1\"}]}\n```"
     let result = AssistantResponsePresentation(
       "Takeaway.\n\n" + card + "\n\n<!-- otto:details -->\n\nSupporting evidence.")
     #expect(result.hasVisual)
@@ -85,7 +86,8 @@ struct AnswerCardTests {
 
   @Test("A card below the divider stays in the preview")
   func misplacedCardStaysVisible() {
-    let card = "```otto-card\n{\"title\":\"T\",\"metrics\":[{\"label\":\"A\",\"value\":\"1\"}]}\n```"
+    let card =
+      "```otto-card\n{\"title\":\"T\",\"metrics\":[{\"label\":\"A\",\"value\":\"1\"}]}\n```"
     let result = AssistantResponsePresentation("Takeaway.\n\n<!-- otto:details -->\n\n" + card)
     #expect(!result.hasDetails)
     #expect(result.preview.contains { AssistantResponsePresentation.isVisual($0.content) })

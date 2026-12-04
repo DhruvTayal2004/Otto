@@ -80,8 +80,10 @@ private struct HomeWatchingPopover: View {
 
       HStack(spacing: 8) {
         if model.policy.proactiveEnabled {
-          pill(isPaused(summary) ? "Resume" : "Pause 2h",
-               symbol: isPaused(summary) ? "play" : "pause") {
+          pill(
+            isPaused(summary) ? "Resume" : "Pause 2h",
+            symbol: isPaused(summary) ? "play" : "pause"
+          ) {
             Task { await model.togglePause() }
           }
         }
@@ -97,9 +99,11 @@ private struct HomeWatchingPopover: View {
         .disabled(!model.policy.proactiveEnabled)
         .opacity(model.policy.proactiveEnabled ? 1 : 0.55)
 
-      Text("Otto watches the feeds it finds. Turn one off and it stays off. Otto only reads; it never sends or changes anything.")
-        .font(.ottoDisplay(11)).foregroundStyle(palette.muted.opacity(0.85))
-        .fixedSize(horizontal: false, vertical: true)
+      Text(
+        "Otto watches the feeds it finds. Turn one off and it stays off. Otto only reads; it never sends or changes anything."
+      )
+      .font(.ottoDisplay(11)).foregroundStyle(palette.muted.opacity(0.85))
+      .fixedSize(horizontal: false, vertical: true)
     }
     .padding(18)
     .frame(width: 340)
@@ -119,7 +123,11 @@ private struct HomeWatchingPopover: View {
     return ScrollView(.vertical) {
       sourcesList(groups)
         .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredListHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.size.height
+        } action: {
+          measuredListHeight = $0
+        }
         .padding(.bottom, overflows ? 14 : 0)
     }
     .scrollBounceBehavior(.basedOnSize)
@@ -183,7 +191,8 @@ private struct HomeWatchingPopover: View {
     switch summary.state {
     case .watching:
       let count = summary.watchingCount
-      return count == 1 ? "Watching 1 source for New updates." : "Watching \(count) sources for New updates."
+      return count == 1
+        ? "Watching 1 source for New updates." : "Watching \(count) sources for New updates."
     case .paused(let until):
       return "Paused until \(until.formatted(date: .omitted, time: .shortened))."
     case .off:

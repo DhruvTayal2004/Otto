@@ -99,7 +99,8 @@ public struct ProactiveProposeSuggestionTool: OttoTool {
   private let handler:
     @Sendable (ProactiveProposeInput, ToolContext) async throws -> ProactiveProposeOutput
   public init(
-    handler: @escaping @Sendable (ProactiveProposeInput, ToolContext) async throws ->
+    handler:
+      @escaping @Sendable (ProactiveProposeInput, ToolContext) async throws ->
       ProactiveProposeOutput
   ) { self.handler = handler }
   public func call(_ input: ProactiveProposeInput, context: ToolContext) async throws
@@ -115,9 +116,11 @@ public struct ProactiveListSuggestionsTool: OttoTool {
     inputSchema: .objectSchema(
       properties: ["includeDismissed": .booleanSchema(description: "Include handled ones")]),
     outputSchema: .objectSchema(), requiredScopes: [.agentRead], riskLevel: .read)
-  private let handler: @Sendable (ProactiveListSuggestionsInput) async throws -> ProactiveListSuggestionsOutput
+  private let handler:
+    @Sendable (ProactiveListSuggestionsInput) async throws -> ProactiveListSuggestionsOutput
   public init(
-    handler: @escaping @Sendable (ProactiveListSuggestionsInput) async throws ->
+    handler:
+      @escaping @Sendable (ProactiveListSuggestionsInput) async throws ->
       ProactiveListSuggestionsOutput
   ) { self.handler = handler }
   public func call(_ input: ProactiveListSuggestionsInput, context: ToolContext) async throws
@@ -156,9 +159,11 @@ public struct ProactiveCreateWatcherTool: OttoTool {
           description: "homeCardDelta only: change that counts. Default 20"),
       ], required: ["name", "kind"]),
     outputSchema: .objectSchema(), requiredScopes: [.canvasWrite], riskLevel: .reversible)
-  private let handler: @Sendable (ProactiveCreateWatcherInput) async throws -> ProactiveCreateWatcherOutput
+  private let handler:
+    @Sendable (ProactiveCreateWatcherInput) async throws -> ProactiveCreateWatcherOutput
   public init(
-    handler: @escaping @Sendable (ProactiveCreateWatcherInput) async throws ->
+    handler:
+      @escaping @Sendable (ProactiveCreateWatcherInput) async throws ->
       ProactiveCreateWatcherOutput
   ) { self.handler = handler }
   public func call(_ input: ProactiveCreateWatcherInput, context: ToolContext) async throws
@@ -267,7 +272,8 @@ public struct ProactiveSetSourceWatchingTool: OttoTool {
   private let handler:
     @Sendable (ProactiveSetSourceWatchingInput) async throws -> ProactiveSetSourceWatchingOutput
   public init(
-    handler: @escaping @Sendable (ProactiveSetSourceWatchingInput) async throws ->
+    handler:
+      @escaping @Sendable (ProactiveSetSourceWatchingInput) async throws ->
       ProactiveSetSourceWatchingOutput
   ) { self.handler = handler }
   public func call(_ input: ProactiveSetSourceWatchingInput, context: ToolContext) async throws
@@ -317,7 +323,8 @@ public enum ProactiveToolSupport {
     case "macwake", "wake": return .macWake
     case "connectorpoll", "connector":
       throw ToolRegistryError.invalidInput(
-        "Connector watchers are created by Auto-Tap; turn a connection on with proactive.set_source_watching")
+        "Connector watchers are created by Auto-Tap; turn a connection on with proactive.set_source_watching"
+      )
     case "calendarupcoming", "calendar":
       throw ToolRegistryError.invalidInput("Calendar watchers are not available yet")
     default:
@@ -339,7 +346,8 @@ public enum ProactiveToolSupport {
       !prompt.isEmpty
     {
       let agent = input.agent?.trimmingCharacters(in: .whitespaces)
-      action = .runPrompt(agent: agent?.isEmpty == false ? agent : nil, prompt: String(prompt.prefix(4000)))
+      action = .runPrompt(
+        agent: agent?.isEmpty == false ? agent : nil, prompt: String(prompt.prefix(4000)))
     } else if let url = input.url?.trimmingCharacters(in: .whitespaces), url.hasPrefix("https://") {
       action = .openURL(url)
     } else {
@@ -493,7 +501,8 @@ extension ApplicationServices {
       return connector.kind == "mcp" ? connector.id : ProactiveSourceKey.connector(connector.id)
     }
     throw ToolRegistryError.invalidInput(
-      "No project or connection is called \(ProactiveSanitizer.clean(value, limit: 60)). Use proactive.auto_tap_status to see the sources.")
+      "No project or connection is called \(ProactiveSanitizer.clean(value, limit: 60)). Use proactive.auto_tap_status to see the sources."
+    )
   }
 
   func setProactiveSourceWatching(_ input: ProactiveSetSourceWatchingInput) async throws
@@ -543,7 +552,8 @@ extension ApplicationServices {
   {
     let watcher = try ProactiveToolSupport.watcher(from: input, now: .now)
     if watcher.kind == .homeCardDelta, let target = watcher.config.target,
-      homeCards.card(named: target) == nil, UUID(uuidString: target).flatMap(homeCards.card(id:)) == nil
+      homeCards.card(named: target) == nil,
+      UUID(uuidString: target).flatMap(homeCards.card(id:)) == nil
     {
       throw ToolRegistryError.invalidInput("No Home card is called \(target)")
     }

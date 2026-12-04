@@ -90,11 +90,15 @@ struct ChatChannelReplyFormatterTests {
   @Test("A card without a summary has no dash; an invalid card becomes a short note")
   func answerCardVariants() {
     let plain = ChatChannelReplyFormatter.plainText(
-      "```otto-card\n{\"title\":\"Sales\",\"metrics\":[{\"label\":\"Revenue\",\"value\":\"$4K\"}]}\n```")
+      "```otto-card\n{\"title\":\"Sales\",\"metrics\":[{\"label\":\"Revenue\",\"value\":\"$4K\"}]}\n```"
+    )
     #expect(plain == "Sales: Revenue ($4K)")
     let invalid = ChatChannelReplyFormatter.plainText("```otto-card\n{\"title\":\"Sales\"\n```")
     #expect(invalid == "(summary card in Otto)")
-    #expect(ChatChannelReplyFormatter.telegramMessages("```muse-card\nbroken\n```") == ["(summary card in Otto)"])
+    #expect(
+      ChatChannelReplyFormatter.telegramMessages("```muse-card\nbroken\n```") == [
+        "(summary card in Otto)"
+      ])
   }
 
   @Test("A two-column table becomes one bullet per row")

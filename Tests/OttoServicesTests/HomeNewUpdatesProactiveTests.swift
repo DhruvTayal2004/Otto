@@ -64,10 +64,11 @@ struct HomeNewUpdatesProactiveMergeTests {
     let merged = HomeNewUpdates.merge(
       briefUpdates: brief, suggestions: [urgent, fyi, urgent, sameLink, resolved])
 
-    #expect(merged.map(\.title) == [
-      "Dana replied about pricing!", "Invoice from Acme", "Calendar moved",
-      "acme/api: pull request merged",
-    ])
+    #expect(
+      merged.map(\.title) == [
+        "Dana replied about pricing!", "Invoice from Acme", "Calendar moved",
+        "acme/api: pull request merged",
+      ])
     #expect(merged.count == Set(merged.map(\.id)).count)
     let urgentRow = try #require(merged.first)
     #expect(urgentRow.needsYou, "urgent → NEEDS YOU")
@@ -92,8 +93,10 @@ struct HomeNewUpdatesProactiveMergeTests {
   @Test("The header reads Watching · N, or Paused when snoozed or off")
   func headerSummary() {
     let sources = [
-      ProactiveSourceStatus(sourceKey: "wake", name: "Welcome back", kind: "wake", category: .local, state: .enabled),
-      ProactiveSourceStatus(sourceKey: "git:/a", name: "a", kind: "git", category: .local, state: .enabled),
+      ProactiveSourceStatus(
+        sourceKey: "wake", name: "Welcome back", kind: "wake", category: .local, state: .enabled),
+      ProactiveSourceStatus(
+        sourceKey: "git:/a", name: "a", kind: "git", category: .local, state: .enabled),
       ProactiveSourceStatus(
         sourceKey: "connector:gmail:1", name: "Gmail", kind: "gmail", category: .external,
         state: .availableForOptIn),
@@ -107,17 +110,21 @@ struct HomeNewUpdatesProactiveMergeTests {
     #expect(paused.label == "Paused")
     #expect(paused.state == .paused(until: morning.addingTimeInterval(3600)))
     #expect(
-      HomeNewUpdates.summary(policy: policy, sources: sources, now: morning.addingTimeInterval(7200))
-        .label == "Watching · 2", "an expired snooze is watching again")
+      HomeNewUpdates.summary(
+        policy: policy, sources: sources, now: morning.addingTimeInterval(7200)
+      )
+      .label == "Watching · 2", "an expired snooze is watching again")
     policy.proactiveEnabled = false
     #expect(HomeNewUpdates.summary(policy: policy, sources: sources, now: morning).state == .off)
-    #expect(HomeNewUpdates.summary(policy: policy, sources: sources, now: morning).label == "Paused")
+    #expect(
+      HomeNewUpdates.summary(policy: policy, sources: sources, now: morning).label == "Paused")
   }
 
   @Test("Sources split into local, connected feeds and other tools; errors read as plain English")
   func sourceGroups() throws {
     let groups = HomeNewUpdates.sourceGroups([
-      ProactiveSourceStatus(sourceKey: "wake", name: "Welcome back", kind: "wake", category: .local, state: .enabled),
+      ProactiveSourceStatus(
+        sourceKey: "wake", name: "Welcome back", kind: "wake", category: .local, state: .enabled),
       ProactiveSourceStatus(
         sourceKey: "github:acme/api", name: "acme/api", kind: "github", category: .project,
         state: .disabledByUser),
@@ -169,7 +176,8 @@ struct HomeNewUpdatesProactiveMergeTests {
         == HomeNewUpdates.sourcesListMaxHeight)
 
     #expect(HomeNewUpdates.sourcesListHeight(measured: 212, estimate: 300) == 212, "measured wins")
-    #expect(HomeNewUpdates.sourcesListHeight(measured: 0, estimate: 300) == 300, "unlaid-out falls back")
+    #expect(
+      HomeNewUpdates.sourcesListHeight(measured: 0, estimate: 300) == 300, "unlaid-out falls back")
     #expect(HomeNewUpdates.sourcesListHeight(measured: 900, estimate: 300) == 380)
   }
 }
@@ -193,8 +201,9 @@ struct HomeNewUpdatesProactiveLiveTests {
   private func propose(_ suggestion: ProactiveSuggestion, in services: ApplicationServices)
     async throws -> ProactiveSuggestion
   {
-    guard case .admitted(let admitted) = try await services.proactiveSuggestions.propose(
-      suggestion, now: morning)
+    guard
+      case .admitted(let admitted) = try await services.proactiveSuggestions.propose(
+        suggestion, now: morning)
     else { throw ProactiveCheckError("not admitted") }
     return admitted
   }
@@ -262,7 +271,8 @@ struct HomeNewUpdatesProactiveLiveTests {
 
     await model.makeRoutine(row)
     #expect(await services.proactiveSuggestions.suggestion(id: added.id)?.status == .promoted)
-    #expect(services.routines.routines.contains { $0.name == "New issues on acme/api" && $0.enabled })
+    #expect(
+      services.routines.routines.contains { $0.name == "New issues on acme/api" && $0.enabled })
     #expect(model.feedback?.tone == .done)
     #expect(model.feedback?.message.contains("live") == true)
     #expect(model.updates(merging: []).isEmpty)
@@ -286,7 +296,8 @@ struct HomeNewUpdatesProactiveLiveTests {
     #expect(model.busySources.isEmpty)
     for _ in 0..<2 { _ = await services.proactive.reconcileAutoTap() }
     await model.refreshSources()
-    #expect(model.sources.first { $0.sourceKey == gmailKey }?.state == .disabledByUser, "opt-out sticks")
+    #expect(
+      model.sources.first { $0.sourceKey == gmailKey }?.state == .disabledByUser, "opt-out sticks")
 
     await model.setSource(gmailKey, on: true)
     #expect(model.sources.first { $0.sourceKey == gmailKey }?.state == .enabled)

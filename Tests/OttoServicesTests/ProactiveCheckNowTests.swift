@@ -115,7 +115,8 @@ struct ProactiveWatcherRunSummaryTests {
     let bad = try await store.add(
       ProactiveWatcher(name: "Broken", kind: .githubRepo, config: .init(target: "acme/broken")))
     _ = try await store.add(
-      ProactiveWatcher(name: "Off", kind: .githubRepo, enabled: false, config: .init(target: "x/y")))
+      ProactiveWatcher(name: "Off", kind: .githubRepo, enabled: false, config: .init(target: "x/y"))
+    )
 
     let first = await engine.runWatchersDetailed(now: noon)
     #expect(first.active)
@@ -285,10 +286,12 @@ struct HomeNewUpdatesCheckNowTests {
     let check = try #require(model.lastCheck)
     #expect(check.outcome == .checked(sources: 2, new: 1, failed: 1))
     #expect(check.checkedAt == noon.addingTimeInterval(1))
-    let message = check.message(timeZone: TimeZone(identifier: "UTC")!, locale: Locale(identifier: "en_GB"))
+    let message = check.message(
+      timeZone: TimeZone(identifier: "UTC")!, locale: Locale(identifier: "en_GB"))
     #expect(message == "Checked 2 sources · 1 new · 12:00 · 1 couldn’t be read")
     #expect(check.needsAttention)
-    #expect(model.feedback == HomeNewUpdatesFeedback("1 new update. 1 couldn’t be read.", tone: .done))
+    #expect(
+      model.feedback == HomeNewUpdatesFeedback("1 new update. 1 couldn’t be read.", tone: .done))
     #expect(model.suggestions.count == 1)
 
     // The source rows were refreshed with the new check time and the failure.

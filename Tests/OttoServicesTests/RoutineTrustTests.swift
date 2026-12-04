@@ -18,7 +18,8 @@ struct RoutineTrustTests {
 
   @Test func readOnlyRoutineThatNeedsBrowserAndShellIsFlagged() {
     let report = RoutinePermissionPreflight.evaluate(
-      instruction: "Open https://example.com/status, then run the command `npm test` in the terminal.",
+      instruction:
+        "Open https://example.com/status, then run the command `npm test` in the terminal.",
       toolAllowlist: nil, permissionMode: nil)
     #expect(report.requiredCapabilities == [.browser, .shell])
     #expect(report.effectiveMode == RoutinePermissionPreflight.readOnly)

@@ -62,7 +62,9 @@ public actor ProactiveSuggestionStore {
     self.retention = retention
     // A damaged file is set aside and the last good copy (with the person's "Not useful"
     // rules) used instead; suggestions never stop for good.
-    if let saved = WorkspaceJSONFile.loadRecovering(State.self, from: fileURL, fileManager: .default) {
+    if let saved = WorkspaceJSONFile.loadRecovering(
+      State.self, from: fileURL, fileManager: .default)
+    {
       state = saved
     }
   }
@@ -158,8 +160,10 @@ public actor ProactiveSuggestionStore {
       state.suggestions[index].status == .pending
     else { return try propose(replacement, now: now) }
     var candidate = replacement
-    candidate.title = String(candidate.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
-    candidate.reason = String(candidate.reason.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+    candidate.title = String(
+      candidate.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+    candidate.reason = String(
+      candidate.reason.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
     guard !candidate.title.isEmpty else { throw StoreError.emptyTitle }
     if let rule = state.suppressionRules.first(where: { $0.matches(candidate) }) {
       return .suppressed(ruleID: rule.id)

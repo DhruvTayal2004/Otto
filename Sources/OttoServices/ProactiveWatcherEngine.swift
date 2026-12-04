@@ -45,7 +45,9 @@ public actor ProactiveWatcherStore {
   public init(workspacePath: String) {
     fileURL = URL(fileURLWithPath: workspacePath).appending(path: ".otto/proactive/watchers.json")
     // A damaged file is set aside and the last good copy used; Proactive never stays off.
-    if let saved = WorkspaceJSONFile.loadRecovering(State.self, from: fileURL, fileManager: .default) {
+    if let saved = WorkspaceJSONFile.loadRecovering(
+      State.self, from: fileURL, fileManager: .default)
+    {
       state = saved
     }
   }
@@ -235,7 +237,8 @@ public struct ProcessCommandRunner: ProactiveCommandRunning {
         }
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] =
-          "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" + (environment["PATH"].map { ":" + $0 } ?? "")
+          "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+          + (environment["PATH"].map { ":" + $0 } ?? "")
         environment["GH_PROMPT_DISABLED"] = "1"
         environment["GH_NO_UPDATE_NOTIFIER"] = "1"
         environment["GIT_TERMINAL_PROMPT"] = "0"
@@ -313,8 +316,9 @@ public struct GitHubRepoWatcherChecker: ProactiveWatcherChecker {
   private let timeout: TimeInterval
   public static let maxSignalsPerPoll = 5
 
-  public init(runner: any ProactiveCommandRunning = ProcessCommandRunner(), timeout: TimeInterval = 20)
-  {
+  public init(
+    runner: any ProactiveCommandRunning = ProcessCommandRunner(), timeout: TimeInterval = 20
+  ) {
     self.runner = runner
     self.timeout = timeout
   }
@@ -390,8 +394,9 @@ public struct GitWorkspaceWatcherChecker: ProactiveWatcherChecker {
   public static let defaultDirtyFileThreshold = 15
   public static let defaultUnpushedCommitThreshold = 1
 
-  public init(runner: any ProactiveCommandRunning = ProcessCommandRunner(), timeout: TimeInterval = 15)
-  {
+  public init(
+    runner: any ProactiveCommandRunning = ProcessCommandRunner(), timeout: TimeInterval = 15
+  ) {
     self.runner = runner
     self.timeout = timeout
   }

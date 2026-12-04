@@ -110,7 +110,12 @@ public enum NotifyRouting {
         targets.append(.home)
       }
     case .macos:
-      if availability.macOS { targets = [.macos] } else { skipMac(); targets = [.home] }
+      if availability.macOS {
+        targets = [.macos]
+      } else {
+        skipMac()
+        targets = [.home]
+      }
     case .home:
       targets = [.home]
     case .auto:
@@ -179,7 +184,8 @@ public struct NotifyUserTool: OttoTool {
     requiredScopes: [.agentRead],
     riskLevel: .reversible)
 
-  private let handler: @MainActor @Sendable (NotifyUserInput, ToolContext) async throws -> NotifyUserOutput
+  private let handler:
+    @MainActor @Sendable (NotifyUserInput, ToolContext) async throws -> NotifyUserOutput
 
   public init(
     handler:

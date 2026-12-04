@@ -43,7 +43,8 @@ public struct ProactiveMCPServerConfig: Sendable, Equatable, CustomStringConvert
   public var unsupportedReason: String?
 
   public init(
-    name: String, origin: ProactiveMCPConfigOrigin, alsoConfiguredIn: [ProactiveMCPConfigOrigin] = [],
+    name: String, origin: ProactiveMCPConfigOrigin,
+    alsoConfiguredIn: [ProactiveMCPConfigOrigin] = [],
     transport: ProactiveMCPTransport?, unsupportedReason: String? = nil
   ) {
     self.name = name
@@ -106,7 +107,8 @@ public struct ProactiveMCPServerSummary: Codable, Sendable, Equatable {
       transport = "stdio"
       let executable = URL(fileURLWithPath: config.command).lastPathComponent
       let arguments = config.arguments.prefix(8).map(Self.redactArgument)
-      command = ProactiveSanitizer.clean(([executable] + arguments).joined(separator: " "), limit: 160)
+      command = ProactiveSanitizer.clean(
+        ([executable] + arguments).joined(separator: " "), limit: 160)
       environmentKeys = config.environment.keys.sorted()
     case .http(let config):
       transport = "http"
@@ -129,7 +131,9 @@ public struct ProactiveMCPServerSummary: Codable, Sendable, Equatable {
   }
 
   static func endpoint(_ raw: String) -> String? {
-    guard let components = URLComponents(string: raw), let host = components.host else { return nil }
+    guard let components = URLComponents(string: raw), let host = components.host else {
+      return nil
+    }
     let scheme = components.scheme ?? "https"
     let port = components.port.map { ":\($0)" } ?? ""
     return ProactiveSanitizer.clean("\(scheme)://\(host)\(port)\(components.path)", limit: 160)
@@ -171,8 +175,12 @@ public struct ProactiveMCPConfigPaths: Sendable, Hashable {
       otto: [workspace.appending(path: ".otto/mcp-servers.json")],
       claudeUser: [home.appending(path: ".claude.json")],
       claudeProject: [workspace.appending(path: ".mcp.json")],
-      codex: [home.appending(path: ".codex/config.toml"), workspace.appending(path: ".codex/config.toml")],
-      cursor: [home.appending(path: ".cursor/mcp.json"), workspace.appending(path: ".cursor/mcp.json")])
+      codex: [
+        home.appending(path: ".codex/config.toml"), workspace.appending(path: ".codex/config.toml"),
+      ],
+      cursor: [
+        home.appending(path: ".cursor/mcp.json"), workspace.appending(path: ".cursor/mcp.json"),
+      ])
   }
 }
 
@@ -213,8 +221,12 @@ public struct ProactiveMCPDiscovery: Sendable {
         ))
     }
     for url in paths.otto { found += servers(inJSON: url, origin: .otto, projects: false) }
-    for url in paths.claudeUser { found += servers(inJSON: url, origin: .claudeCode, projects: true) }
-    for url in paths.claudeProject { found += servers(inJSON: url, origin: .claudeCode, projects: false) }
+    for url in paths.claudeUser {
+      found += servers(inJSON: url, origin: .claudeCode, projects: true)
+    }
+    for url in paths.claudeProject {
+      found += servers(inJSON: url, origin: .claudeCode, projects: false)
+    }
     for url in paths.codex { found += servers(inTOML: url) }
     for url in paths.cursor { found += servers(inJSON: url, origin: .cursor, projects: false) }
     return Self.deduplicated(found.filter { !Self.isOttoItself($0) })
@@ -232,7 +244,9 @@ public struct ProactiveMCPDiscovery: Sendable {
 
   /// One entry per server: same name, or same command/URL, is the same server. The preferred
   /// origin wins; a reachable transport beats an entry that only knows the name.
-  public static func deduplicated(_ servers: [ProactiveMCPServerConfig]) -> [ProactiveMCPServerConfig] {
+  public static func deduplicated(_ servers: [ProactiveMCPServerConfig])
+    -> [ProactiveMCPServerConfig]
+  {
     var merged: [ProactiveMCPServerConfig] = []
     for server in servers.sorted(by: { $0.origin < $1.origin }) {
       let key = ProactiveSourceKey.normalizedServerName(server.name)
@@ -319,12 +333,15 @@ public struct ProactiveMCPDiscovery: Sendable {
         name: name, origin: origin,
         transport: .stdio(
           ProactiveMCPStdioConfig(
-            command: expand(command), arguments: (json["args"] as? [Any] ?? []).compactMap {
+            command: expand(command),
+            arguments: (json["args"] as? [Any] ?? []).compactMap {
               ($0 as? String).map(expand)
-            }, environment: env.mapValues(expand), workingDirectory: (json["cwd"] as? String).map(expand))))
+            }, environment: env.mapValues(expand),
+            workingDirectory: (json["cwd"] as? String).map(expand))))
     }
     if let rawURL = (json["url"] as? String) ?? (json["serverUrl"] as? String)
-      ?? (json["httpUrl"] as? String), !rawURL.isEmpty
+      ?? (json["httpUrl"] as? String),
+      !rawURL.isEmpty
     {
       if type == "sse" {
         return ProactiveMCPServerConfig(
@@ -381,15 +398,21 @@ public struct ProactiveMCPDiscovery: Sendable {
     guard let data = load(url) else { return [] }
     let tables = MiniTOML.tables(String(decoding: data, as: UTF8.self))
     var names: [String] = []
-    for path in tables.keys.sorted(by: { $0.joined(separator: ".") < $1.joined(separator: ".") }) where path.count >= 2 && path[0] == "mcp_servers" {
+    for path in tables.keys.sorted(by: { $0.joined(separator: ".") < $1.joined(separator: ".") })
+    where path.count >= 2 && path[0] == "mcp_servers" {
       if !names.contains(path[1]) { names.append(path[1]) }
     }
     return names.compactMap { name in
       var config = tables[["mcp_servers", name]] ?? [:]
       if let env = tables[["mcp_servers", name, "env"]] { config["env"] = env }
-      if let headers = tables[["mcp_servers", name, "http_headers"]] { config["headers"] = headers }
-      if config["headers"] == nil, let headers = config["http_headers"] { config["headers"] = headers }
-      if let variable = config["bearer_token_env_var"] as? String, let token = environment[variable] {
+      if let headers = tables[["mcp_servers", name, "http_headers"]] {
+        config["headers"] = headers
+      }
+      if config["headers"] == nil, let headers = config["http_headers"] {
+        config["headers"] = headers
+      }
+      if let variable = config["bearer_token_env_var"] as? String, let token = environment[variable]
+      {
         var headers = config["headers"] as? [String: Any] ?? [:]
         headers["Authorization"] = "Bearer \(token)"
         config["headers"] = headers
@@ -434,7 +457,13 @@ enum MiniTOML {
     var escaped = false
     for (offset, character) in line.enumerated() {
       if let quote = inString {
-        if escaped { escaped = false } else if character == "\\" && quote == "\"" { escaped = true } else if character == quote { inString = nil }
+        if escaped {
+          escaped = false
+        } else if character == "\\" && quote == "\"" {
+          escaped = true
+        } else if character == quote {
+          inString = nil
+        }
       } else if character == "\"" || character == "'" {
         inString = character
       } else if character == "#" {
@@ -450,7 +479,13 @@ enum MiniTOML {
     var escaped = false
     for character in text {
       if let quote = inString {
-        if escaped { escaped = false } else if character == "\\" && quote == "\"" { escaped = true } else if character == quote { inString = nil }
+        if escaped {
+          escaped = false
+        } else if character == "\\" && quote == "\"" {
+          escaped = true
+        } else if character == quote {
+          inString = nil
+        }
         continue
       }
       switch character {
@@ -545,7 +580,9 @@ enum MiniTOML {
           if characters[index] == "\"" || characters[index] == "'" {
             key = string() ?? ""
           } else {
-            while index < characters.count, characters[index] != "=", !characters[index].isWhitespace {
+            while index < characters.count, characters[index] != "=",
+              !characters[index].isWhitespace
+            {
               key.append(characters[index])
               index += 1
             }
@@ -558,7 +595,9 @@ enum MiniTOML {
         }
       default:
         var token = ""
-        while index < characters.count, !",]}".contains(characters[index]), !characters[index].isWhitespace {
+        while index < characters.count, !",]}".contains(characters[index]),
+          !characters[index].isWhitespace
+        {
           token.append(characters[index])
           index += 1
         }
@@ -716,11 +755,14 @@ public enum ProactiveMCPItemExtractor {
     {
       markers.append("list-unsubscribe")
     }
-    if record.keys.contains(where: { $0.lowercased().replacingOccurrences(of: "_", with: "-") == "list-unsubscribe" }) {
+    if record.keys.contains(where: {
+      $0.lowercased().replacingOccurrences(of: "_", with: "-") == "list-unsubscribe"
+    }) {
       markers.append("list-unsubscribe")
     }
     return ProactiveConnectorItem(
-      id: String(id.prefix(200)), title: String(title.prefix(300)), detail: String(text.prefix(2000)),
+      id: String(id.prefix(200)), title: String(title.prefix(300)),
+      detail: String(text.prefix(2000)),
       url: firstString(record, urlKeys), updatedAt: firstString(record, dateKeys), author: author,
       channel: channel, isBot: isBot(record), markers: markers)
   }
@@ -743,7 +785,9 @@ public enum ProactiveMCPItemExtractor {
       case .string(let value) where !value.isEmpty:
         return value
       case .object(let object):
-        if let name = firstString(object, ["username", "name", "global_name", "display_name", "email", "login"]) {
+        if let name = firstString(
+          object, ["username", "name", "global_name", "display_name", "email", "login"])
+        {
           return name
         }
       default:

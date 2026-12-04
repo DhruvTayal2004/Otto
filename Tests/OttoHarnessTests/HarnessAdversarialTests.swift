@@ -10,7 +10,9 @@ import Testing
 
 @Suite("Otto Harness adversarial: symlink escapes and parallel ordering")
 struct HarnessAdversarialTests {
-  private static func call(_ name: String, _ arguments: [String: JSONValue], id: String = UUID().uuidString)
+  private static func call(
+    _ name: String, _ arguments: [String: JSONValue], id: String = UUID().uuidString
+  )
     -> HarnessToolCall
   {
     HarnessToolCall(id: id, name: name, arguments: .object(arguments))
@@ -34,9 +36,11 @@ struct HarnessAdversarialTests {
       at: workspace.url.appending(path: "dangling.txt"),
       withDestinationURL: outside.url.appending(path: "planted.txt"))
     try fm.createSymbolicLink(
-      at: workspace.url.appending(path: "later"), withDestinationURL: outside.url.appending(path: "newdir"))
+      at: workspace.url.appending(path: "later"),
+      withDestinationURL: outside.url.appending(path: "newdir"))
     // A relative link chain: inner → ../.. style hop out of the workspace.
-    try fm.createDirectory(at: workspace.url.appending(path: "nested"), withIntermediateDirectories: true)
+    try fm.createDirectory(
+      at: workspace.url.appending(path: "nested"), withIntermediateDirectories: true)
     try fm.createSymbolicLink(
       atPath: workspace.url.appending(path: "nested/hop").path,
       withDestinationPath: "../../\(outside.url.lastPathComponent)/hop.txt")
@@ -44,20 +48,26 @@ struct HarnessAdversarialTests {
     let tools = HarnessLocalTools(workingDirectory: workspace.url, permissionMode: .workspaceWrite)
     for path in ["key", "dangling.txt", "later/file.txt", "nested/hop"] {
       await #expect(throws: HarnessLocalToolError.self, "write_file \(path) must be blocked") {
-        try await tools.execute(Self.call("write_file", ["path": .string(path), "content": .string("x")]))
+        try await tools.execute(
+          Self.call("write_file", ["path": .string(path), "content": .string("x")]))
       }
     }
     await #expect(throws: HarnessLocalToolError.self, "edit_file through a link must be blocked") {
       try await tools.execute(
         Self.call(
           "edit_file",
-          ["path": .string("key"), "old_string": .string("PRIVATE"), "new_string": .string("pwned")]))
+          [
+            "path": .string("key"), "old_string": .string("PRIVATE"),
+            "new_string": .string("pwned"),
+          ]))
     }
     #expect(try String(contentsOf: secret, encoding: .utf8) == "PRIVATE")
     let leaked = try fm.contentsOfDirectory(atPath: outside.url.path)
     #expect(leaked == ["id_rsa"], "nothing was created outside: \(leaked)")
     // The links themselves are untouched.
-    #expect((try? fm.destinationOfSymbolicLink(atPath: workspace.url.appending(path: "dangling.txt").path)) != nil)
+    #expect(
+      (try? fm.destinationOfSymbolicLink(atPath: workspace.url.appending(path: "dangling.txt").path))
+        != nil)
   }
 
   /// Read-only tool calls that finish in reverse order: the first sleeps longest.
@@ -97,7 +107,8 @@ struct HarnessAdversarialTests {
         tools: [tool]),
       backend: backend, toolExecutor: executor)
     #expect(Date().timeIntervalSince(started) < 1.5, "the batch ran concurrently")
-    #expect(await executor.finished == ["c2", "c3", "c1"], "the tools really finished out of order")
+    #expect(
+      await executor.finished == ["c2", "c3", "c1"], "the tools really finished out of order")
     let requests = await backend.requests
     guard requests.count == 2, case .toolResults(let results) = requests[1].input else {
       Issue.record("expected the tool results to go back to the model")

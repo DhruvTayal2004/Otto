@@ -19,7 +19,9 @@ struct FailedStepMarkerTests {
       ["type": "tool_result", "is_error": false, "content": "all fine"],
       [
         "type": "tool_result", "is_error": true,
-        "content": [["type": "text", "text": "<tool_use_error>File does not exist.</tool_use_error>"]],
+        "content": [
+          ["type": "text", "text": "<tool_use_error>File does not exist.</tool_use_error>"]
+        ],
       ],
       ["type": "tool_result", "is_error": true, "content": ""],
       ["type": "text", "text": "not a tool result"],
@@ -34,7 +36,9 @@ struct FailedStepMarkerTests {
 
   @Test("A command that exits 1 with no output is recorded as a silent probe")
   func silentExit() {
-    let silent: [[String: Any]] = [["type": "tool_result", "is_error": true, "content": "Exit code 1"]]
+    let silent: [[String: Any]] = [
+      ["type": "tool_result", "is_error": true, "content": "Exit code 1"]
+    ]
     #expect(
       ClaudeOutputParser.failedSteps(in: record(silent))
         == [ClaudeOutputParser.failedStepPrefix + ClaudeOutputParser.silentExitReason])
@@ -61,7 +65,10 @@ struct FailedStepMarkerTests {
       line:
         #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"Permission denied"}]}}"#
     )
-    #expect(own.contains { if case .diagnostic("Step failed: Permission denied") = $0 { true } else { false } })
+    #expect(
+      own.contains {
+        if case .diagnostic("Step failed: Permission denied") = $0 { true } else { false }
+      })
     let child = parser.ingest(
       line:
         #"{"type":"user","parent_tool_use_id":"toolu_child","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"boom"}]}}"#
@@ -71,7 +78,8 @@ struct FailedStepMarkerTests {
 
   @Test("Only the latest completed turn keeps its steps, and never more than the limit")
   func capKeepsLatestTurnSteps() {
-    let step = { (name: String) in Turn(role: .activity, text: name, kind: .toolCall, detail: name) }
+    let step = { (name: String) in Turn(role: .activity, text: name, kind: .toolCall, detail: name)
+    }
     var turns: [Turn] = [.init(role: .user, text: "first"), step("old1"), step("old2")]
     turns.append(.init(role: .assistant, text: "first answer"))
     turns.append(.init(role: .user, text: "second"))
@@ -137,7 +145,9 @@ struct FailedStepMarkerTests {
       lines.append(
         try line([
           "type": "assistant",
-          "message": ["role": "assistant", "content": [["type": "text", "text": "answer \(turn)"]]],
+          "message": [
+            "role": "assistant", "content": [["type": "text", "text": "answer \(turn)"]],
+          ],
         ]))
     }
     try Data(lines.joined(separator: "\n").utf8).write(to: directory.appending(path: "s1.jsonl"))

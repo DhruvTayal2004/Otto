@@ -76,8 +76,7 @@ public struct OpenAIResponsesBackend: HarnessModelBackend {
       "\(providerDisplayName) request failed: \(HarnessSSE.errorMessage(body))")
   }
 
-  public func requestBody(for request: HarnessBackendRequest, stream: Bool = false) throws -> Data
-  {
+  public func requestBody(for request: HarnessBackendRequest, stream: Bool = false) throws -> Data {
     var input: [[String: Any]] = [
       ["role": "system", "content": request.systemInstructions]
     ]

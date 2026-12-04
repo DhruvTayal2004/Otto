@@ -137,12 +137,18 @@ public struct RoutinePermissionPreflight: Codable, Sendable, Equatable {
     ]
     if browserWrites.contains(tool) { return .browser }
     if tool.hasPrefix("terminal.") || ["bash", "shell"].contains(tool) { return .shell }
-    if ["write", "edit", "multiedit", "notebookedit", "file.write", "docs.write", "docs.create",
+    if [
+      "write", "edit", "multiedit", "notebookedit", "file.write", "docs.write", "docs.create",
       "document.create", "document.append", "document.replace", "sheet.set.cells",
-    ].contains(tool) { return .fileWrite }
-    if ["gmail.send", "gmail.reply", "smtp.send", "bot.message", "slack.send", "discord.send",
+    ].contains(tool) {
+      return .fileWrite
+    }
+    if [
+      "gmail.send", "gmail.reply", "smtp.send", "bot.message", "slack.send", "discord.send",
       "telegram.send",
-    ].contains(tool) { return .messaging }
+    ].contains(tool) {
+      return .messaging
+    }
     return nil
   }
 

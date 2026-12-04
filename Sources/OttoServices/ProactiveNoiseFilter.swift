@@ -104,7 +104,9 @@ public struct ProactiveNoiseFilter: Sendable {
   /// Empty, emoji-only, punctuation-only, or a stock pleasantry.
   public static func isTrivial(_ raw: String) -> Bool {
     let words = raw.lowercased()
-      .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+")).inverted)
+      .components(
+        separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+")).inverted
+      )
       .filter { !$0.isEmpty }
     guard !words.isEmpty else { return true }
     return trivialMessages.contains(words.joined(separator: " "))

@@ -210,7 +210,7 @@ public struct HarnessCompactor: Sendable {
       let images = (message.images ?? []).map { "\n[image: \($0.path)]" }.joined()
       return "\(message.role.rawValue): \(message.content)\(images)"
     }
-      .joined(separator: "\n\n")
+    .joined(separator: "\n\n")
     return """
       Summary so far:
       \(previous.isEmpty ? "(none)" : previous)

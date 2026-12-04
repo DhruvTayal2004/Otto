@@ -38,8 +38,9 @@ struct ConnectedEcosystemTests {
   @Test func noEcosystemMeansNoSectionAndAStableHash() {
     #expect(!bootstrap(nil).promptText.contains("Connected ecosystem"))
     #expect(!bootstrap([]).promptText.contains("Connected ecosystem"))
-    #expect(bootstrap(["Home brief — available"]).contentHash
-      == bootstrap(["Home brief — available"]).contentHash)
+    #expect(
+      bootstrap(["Home brief — available"]).contentHash
+        == bootstrap(["Home brief — available"]).contentHash)
     #expect(bootstrap(["Home brief — available"]).contentHash != bootstrap(nil).contentHash)
   }
 

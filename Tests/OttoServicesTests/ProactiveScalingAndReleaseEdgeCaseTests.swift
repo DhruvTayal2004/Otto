@@ -301,11 +301,17 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       // 60 feeds, 25 utilities recognised by name (never started: their command does not
       // exist), 15 duplicates of feeds under other names (same command and arguments).
       var servers: [String: [String: Any]] = [:]
-      for index in 0..<60 { servers[String(format: "feed-%02d", index)] = fleet.feed(String(index)) }
-      for index in 0..<25 {
-        servers[String(format: "docs-helper-%02d", index)] = ["command": "/nonexistent/otto-docs-\(index)"]
+      for index in 0..<60 {
+        servers[String(format: "feed-%02d", index)] = fleet.feed(String(index))
       }
-      for index in 0..<15 { servers[String(format: "zz-alias-%02d", index)] = fleet.feed(String(index)) }
+      for index in 0..<25 {
+        servers[String(format: "docs-helper-%02d", index)] = [
+          "command": "/nonexistent/otto-docs-\(index)"
+        ]
+      }
+      for index in 0..<15 {
+        servers[String(format: "zz-alias-%02d", index)] = fleet.feed(String(index))
+      }
       #expect(servers.count == 100)
       try fleet.write(servers)
 
@@ -523,7 +529,8 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       let codex = root.appending(path: "config.toml")
       try write(["alpha", "bravo"], to: claude)
       let paths = ProactiveMCPConfigPaths(claudeUser: [claude], codex: [codex])
-      let discovery = ProactiveMCPDiscovery(paths: paths, workspacePath: root.path, environment: [:])
+      let discovery = ProactiveMCPDiscovery(
+        paths: paths, workspacePath: root.path, environment: [:])
       let cache = ProactiveMCPDiscoveryCache()
 
       #expect(cache.servers(for: discovery).map(\.name).sorted() == ["alpha", "bravo"])
@@ -576,7 +583,9 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       let claude = root.appending(path: "claude.json")
       // A big file, like a real ~/.claude.json with project history.
       var projects: [String: Any] = [:]
-      for index in 0..<2000 { projects["/tmp/project-\(index)"] = ["history": Array(repeating: "x", count: 50)] }
+      for index in 0..<2000 {
+        projects["/tmp/project-\(index)"] = ["history": Array(repeating: "x", count: 50)]
+      }
       try JSONSerialization.data(
         withJSONObject: [
           "mcpServers": ["discord": ["command": "/usr/bin/true", "args": ["discord"]]],
@@ -609,7 +618,9 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
         added.append(try await store.add(githubWatcher(index, lastChecked: lastChecked)))
       }
       let checker = RecordingChecker()
-      return (ProactiveWatcherEngine(store: store, checkers: [checker]), store, checker, added, root)
+      return (
+        ProactiveWatcherEngine(store: store, checkers: [checker]), store, checker, added, root
+      )
     }
 
     @Test("50 checks in one pass write watchers.json once, keep a .bak and survive a reload")
@@ -698,7 +709,8 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       #expect(picked.first?.id == stale)
     }
 
-    @Test("A deadline cancels hanging checks: partial counts, nothing recorded for the cut-off ones")
+    @Test(
+      "A deadline cancels hanging checks: partial counts, nothing recorded for the cut-off ones")
     func deadlinePartial() async throws {
       let (engine, store, checker, watchers, root) = try await engine(10)
       defer { try? FileManager.default.removeItem(at: root) }
@@ -760,14 +772,17 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       #expect(ProactivePowerState(thermalState: .serious).intervalMultiplier == 2)
       #expect(!ProactivePowerState(thermalState: .serious).skipsBackgroundTicks)
       #expect(ProactivePowerState(thermalState: .critical).skipsBackgroundTicks)
-      #expect(ProactiveSchedulingOptions.background(.init(lowPowerMode: true)).intervalMultiplier == 2)
+      #expect(
+        ProactiveSchedulingOptions.background(.init(lowPowerMode: true)).intervalMultiplier == 2)
       let watcher = githubWatcher(0, lastChecked: scaleNoon)
       let normal = ProactiveSchedulingOptions.background().nextDue(watcher)!
       let slow = ProactiveSchedulingOptions.background(.init(lowPowerMode: true)).nextDue(watcher)!
-      #expect(abs(slow.timeIntervalSince(scaleNoon) - 2 * normal.timeIntervalSince(scaleNoon)) < 0.001)
+      #expect(
+        abs(slow.timeIntervalSince(scaleNoon) - 2 * normal.timeIntervalSince(scaleNoon)) < 0.001)
     }
 
-    @Test("Low Power Mode doubles intervals, critical heat and sleep skip ticks, Check now still works")
+    @Test(
+      "Low Power Mode doubles intervals, critical heat and sleep skip ticks, Check now still works")
     func gating() async throws {
       let root = scaleRoot("power")
       defer { try? FileManager.default.removeItem(at: root) }
@@ -955,7 +970,8 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       for (index, box) in boxes.enumerated() {
         await reader.set(
           box.id,
-          [letter("n\(index)", "Contract question \(index) from the procurement team at Northwind")])
+          [letter("n\(index)", "Contract question \(index) from the procurement team at Northwind")]
+        )
       }
       clock.advance(3600)
       let report = await runtime.runCycle(forceAll: true)
@@ -985,7 +1001,8 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       _ = await services.proactive.reconcileAutoTap()
       _ = await services.proactive.runCycle(forceAll: true)
       for (index, box) in boxes.enumerated() {
-        await reader.set(box.id, [letter("u\(index)", "Invoice reminder \(index) for the Q1 Atlas order")])
+        await reader.set(
+          box.id, [letter("u\(index)", "Invoice reminder \(index) for the Q1 Atlas order")])
       }
       clock.advance(3600)
       let report = await services.proactive.runCycle(forceAll: true)
@@ -998,7 +1015,9 @@ extension ProactiveScalingAndReleaseEdgeCaseTests {
       var report = ProactiveCycleReport(ranAt: scaleNoon, watchersChecked: 3, checkedAt: scaleNoon)
       let utc = TimeZone(identifier: "UTC")!
       let locale = Locale(identifier: "en_GB")
-      #expect(HomeCheckSummary(report: report).message(timeZone: utc, locale: locale) == "Checked 3 sources · 0 new · 12:00")
+      #expect(
+        HomeCheckSummary(report: report).message(timeZone: utc, locale: locale)
+          == "Checked 3 sources · 0 new · 12:00")
       report.watchersSkipped = 2
       #expect(
         HomeCheckSummary(report: report).message(timeZone: utc, locale: locale)

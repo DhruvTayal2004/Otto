@@ -100,7 +100,8 @@ struct AgentStepGroupSummary: Equatable, Sendable {
     steps = tools.indices.map {
       Step(
         entry: tools[$0].entry, status: statuses[$0],
-        reason: tools[$0].reason ?? (statuses[$0] == .failed ? "The run stopped with an error" : nil))
+        reason: tools[$0].reason
+          ?? (statuses[$0] == .failed ? "The run stopped with an error" : nil))
     }
   }
 }

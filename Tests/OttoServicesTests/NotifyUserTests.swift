@@ -190,7 +190,8 @@ struct NotifyUserTests {
       boundary: "B", fields: [("chat_id", "123"), ("caption", "Hi")], fileField: "photo",
       fileName: "a\"b\r\n.png", mimeType: "image/png", fileData: Data([1, 2, 3]))
     let text = String(decoding: body, as: UTF8.self)
-    #expect(text.hasPrefix("--B\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n123\r\n"))
+    #expect(
+      text.hasPrefix("--B\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n123\r\n"))
     #expect(text.contains("name=\"caption\"\r\n\r\nHi\r\n"))
     #expect(text.contains("name=\"photo\"; filename=\"a\\\"b.png\"\r\nContent-Type: image/png"))
     #expect(text.hasSuffix("\r\n--B--\r\n"))

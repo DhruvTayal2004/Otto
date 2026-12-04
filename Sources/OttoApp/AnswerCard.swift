@@ -24,8 +24,9 @@ struct AnswerCardView: View {
         .font(.ottoDisplay(max(10, 12.5 * scale)).weight(.semibold))
         .foregroundStyle(palette.paper)
       HStack(alignment: .top, spacing: 8 * scale) {
-        ForEach(Array(card.metrics.prefix(OttoAnswerCard.maximumMetrics).enumerated()), id: \.offset)
-        { _, metric in
+        ForEach(
+          Array(card.metrics.prefix(OttoAnswerCard.maximumMetrics).enumerated()), id: \.offset
+        ) { _, metric in
           figure(metric)
         }
       }
@@ -39,7 +40,8 @@ struct AnswerCardView: View {
     .padding(12 * scale)
     .frame(maxWidth: min(560, 520 * scale), alignment: .leading)
     .background(
-      palette.raised.opacity(0.5), in: RoundedRectangle(cornerRadius: 10 * scale, style: .continuous)
+      palette.raised.opacity(0.5),
+      in: RoundedRectangle(cornerRadius: 10 * scale, style: .continuous)
     )
     .overlay(
       RoundedRectangle(cornerRadius: 10 * scale, style: .continuous)

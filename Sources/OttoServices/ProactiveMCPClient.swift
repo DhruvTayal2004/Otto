@@ -92,7 +92,8 @@ public enum ProactiveMCPError: Error, LocalizedError, Equatable, Sendable {
     case .insecureURL(let reason): reason
     case .launchFailed(let reason): "The MCP server could not be started: \(reason)"
     case .transport(let reason): "The MCP connection failed: \(reason)"
-    case .protocolError(let reason): "The MCP server answered in a way Otto could not read: \(reason)"
+    case .protocolError(let reason):
+      "The MCP server answered in a way Otto could not read: \(reason)"
     case .server(let code, let message):
       "The MCP server returned an error (\(code)): \(ProactiveSanitizer.clean(message, limit: 160))"
     case .responseTooLarge: "The MCP server's answer was too large for Otto to read safely."
@@ -124,12 +125,15 @@ public enum ProactiveMCPErrorPayload {
     "invalid_grant", "auth_expired", "expired", "revoked", "forbidden", "401", "403",
     "inactive", "deactivated", "sign in", "sign-in", "log in again", "reauth",
   ]
-  static let rateMarkers = ["ratelimited", "rate_limited", "rate limit", "rate-limit", "429", "too many requests"]
+  static let rateMarkers = [
+    "ratelimited", "rate_limited", "rate limit", "rate-limit", "429", "too many requests",
+  ]
 
   /// The failure a result carries, or nil when it is an ordinary (possibly empty) answer.
   public static func failure(in result: ProactiveMCPToolResult) -> Kind? {
     if result.isError {
-      return classify(result.text + " " + (result.structured.map(ProactiveMCPItemExtractor.canonical) ?? ""))
+      return classify(
+        result.text + " " + (result.structured.map(ProactiveMCPItemExtractor.canonical) ?? ""))
     }
     if let structured = result.structured, let kind = failure(in: structured) { return kind }
     let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,7 +168,9 @@ public enum ProactiveMCPErrorPayload {
 
   /// Plain English for the Watching popover: names the source, never quotes the payload.
   public static func message(_ kind: Kind, source: String?) -> String {
-    let name = source.map { ProactiveSanitizer.clean($0, limit: 40) }.flatMap { $0.isEmpty ? nil : $0 }
+    let name = source.map { ProactiveSanitizer.clean($0, limit: 40) }.flatMap {
+      $0.isEmpty ? nil : $0
+    }
     switch kind {
     case .auth:
       return "\(name ?? "This connection")\(authSuffix)"
@@ -271,7 +277,9 @@ public struct ProactiveMCPTool: Codable, Sendable, Equatable, Identifiable {
       let property = value as? [String: Any]
       if let type = property?["type"] as? String {
         types[key] = type
-      } else if let options = property?["type"] as? [String], let first = options.first(where: { $0 != "null" }) {
+      } else if let options = property?["type"] as? [String],
+        let first = options.first(where: { $0 != "null" })
+      {
         types[key] = first
       }
       let items = property?["items"] as? [String: Any]
@@ -332,8 +340,9 @@ public struct ProactiveMCPToolResult: Sendable, Equatable {
   /// True when text or structured content was cut to stay within bounds.
   public var truncated: Bool
 
-  public init(text: String, structured: JSONValue? = nil, isError: Bool = false, truncated: Bool = false)
-  {
+  public init(
+    text: String, structured: JSONValue? = nil, isError: Bool = false, truncated: Bool = false
+  ) {
     self.text = text
     self.structured = structured
     self.isError = isError
@@ -488,12 +497,14 @@ public struct ProactiveMCPClient: Sendable {
     case .stdio(let config):
       channel = try ProactiveMCPStdioChannel.launch(config, maxMessageBytes: Self.maxMessageBytes)
     case .http(let config):
-      let url = try ProactiveMCPHTTPChannel.validate(config.url, allowInsecure: config.allowInsecureHTTP)
+      let url = try ProactiveMCPHTTPChannel.validate(
+        config.url, allowInsecure: config.allowInsecureHTTP)
       channel = ProactiveMCPHTTPChannel(
         url: url, headers: config.headers, session: urlSession ?? Self.ephemeralSession(timeout),
         maxMessageBytes: Self.maxMessageBytes)
     }
-    let session = ProactiveMCPSession(channel: channel, timeout: timeout, maxResultBytes: maxResultBytes)
+    let session = ProactiveMCPSession(
+      channel: channel, timeout: timeout, maxResultBytes: maxResultBytes)
     do {
       try await session.initialize()
     } catch {
@@ -570,7 +581,8 @@ public actor ProactiveMCPSession {
     serverName = ((result["serverInfo"] as? [String: Any])?["name"] as? String).map {
       ProactiveSanitizer.clean($0, limit: 60)
     }
-    await channel.setProtocolVersion(negotiatedProtocolVersion ?? ProactiveMCPClient.protocolVersion)
+    await channel.setProtocolVersion(
+      negotiatedProtocolVersion ?? ProactiveMCPClient.protocolVersion)
     try await notify("notifications/initialized")
   }
 
@@ -587,7 +599,8 @@ public actor ProactiveMCPSession {
       pages += 1
       for raw in (result["tools"] as? [[String: Any]]) ?? [] {
         guard listed.count < ProactiveMCPClient.maxTools else { break }
-        if let tool = ProactiveMCPTool(json: raw), !listed.contains(where: { $0.name == tool.name }) {
+        if let tool = ProactiveMCPTool(json: raw), !listed.contains(where: { $0.name == tool.name })
+        {
           listed.append(tool)
         }
       }
@@ -774,7 +787,8 @@ final class ProactiveMCPStdioChannel: ProactiveMCPChannel, @unchecked Sendable {
       posix_spawn_file_actions_destroy(&actions)
     }
     // Its own process group (so the whole tree can be killed) and no inherited descriptors.
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+    posix_spawnattr_setflags(
+      &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
     posix_spawnattr_setpgroup(&attributes, 0)
     posix_spawn_file_actions_adddup2(&actions, inPipe[0], 0)
     posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1)
@@ -846,7 +860,8 @@ final class ProactiveMCPStdioChannel: ProactiveMCPChannel, @unchecked Sendable {
   /// One message from the buffer: newline-delimited JSON, or `Content-Length` framed.
   /// Called with `lock` held.
   private func nextFrame() -> Data? {
-    while let first = buffer.first, first == 0x0A || first == 0x0D || first == 0x20 || first == 0x09 {
+    while let first = buffer.first, first == 0x0A || first == 0x0D || first == 0x20 || first == 0x09
+    {
       buffer.removeFirst()
     }
     guard !buffer.isEmpty else { return nil }
@@ -854,11 +869,14 @@ final class ProactiveMCPStdioChannel: ProactiveMCPChannel, @unchecked Sendable {
     if buffer.count >= prefix.utf8.count,
       String(decoding: buffer.prefix(prefix.utf8.count), as: UTF8.self).lowercased() == prefix
     {
-      guard let headerEnd = Self.find([0x0D, 0x0A, 0x0D, 0x0A], in: buffer).map({ $0 + 4 })
-        ?? Self.find([0x0A, 0x0A], in: buffer).map({ $0 + 2 })
+      guard
+        let headerEnd = Self.find([0x0D, 0x0A, 0x0D, 0x0A], in: buffer).map({ $0 + 4 })
+          ?? Self.find([0x0A, 0x0A], in: buffer).map({ $0 + 2 })
       else { return nil }
       let header = String(decoding: buffer[0..<headerEnd], as: UTF8.self)
-      let lengthLine = header.split(whereSeparator: \.isNewline).first { $0.lowercased().hasPrefix(prefix) }
+      let lengthLine = header.split(whereSeparator: \.isNewline).first {
+        $0.lowercased().hasPrefix(prefix)
+      }
       guard
         let length = lengthLine.flatMap({
           Int($0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces))
@@ -947,7 +965,8 @@ final class ProactiveMCPStdioChannel: ProactiveMCPChannel, @unchecked Sendable {
       return nil
     }
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Data, Error>) in
         let early: ProactiveMCPError? = lock.withLock {
           if let failure { return failure }
           waiting[id] = continuation
@@ -1061,7 +1080,8 @@ final class ProactiveMCPHTTPChannel: ProactiveMCPChannel, @unchecked Sendable {
     case "https":
       return url
     case "http":
-      let loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+      let loopback =
+        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
         || host.hasPrefix("127.")
       guard loopback || allowInsecure else {
         throw ProactiveMCPError.insecureURL(
@@ -1134,11 +1154,13 @@ final class ProactiveMCPHTTPChannel: ProactiveMCPChannel, @unchecked Sendable {
   }
 
   static func isUsableSessionID(_ id: String) -> Bool {
-    !id.isEmpty && id.count <= 256 && id.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7E }
+    !id.isEmpty && id.count <= 256
+      && id.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7E }
   }
 
   /// Reads SSE events until one carries the JSON-RPC reply with `id`.
-  static func firstReply(in bytes: URLSession.AsyncBytes, id: Int, limit: Int) async throws -> Data {
+  static func firstReply(in bytes: URLSession.AsyncBytes, id: Int, limit: Int) async throws -> Data
+  {
     var line: [UInt8] = []
     var dataLines: [String] = []
     var total = 0
@@ -1169,7 +1191,8 @@ final class ProactiveMCPHTTPChannel: ProactiveMCPChannel, @unchecked Sendable {
         dataLines.append(String(value))
       }
     }
-    if !line.isEmpty, case let text = String(decoding: line, as: UTF8.self), text.hasPrefix("data:") {
+    if !line.isEmpty, case let text = String(decoding: line, as: UTF8.self), text.hasPrefix("data:")
+    {
       var value = text.dropFirst(5)
       if value.first == " " { value = value.dropFirst() }
       dataLines.append(String(value))

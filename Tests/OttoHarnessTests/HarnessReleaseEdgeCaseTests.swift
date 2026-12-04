@@ -51,8 +51,11 @@ struct HarnessReleaseEdgeCaseTests {
     #expect(encoded.inline[second.id]?.map(\.base64) == (4..<8).map(bytes))
     #expect(encoded.inline[third.id]?.map(\.base64) == (8..<10).map(bytes))
     let firstInline = try #require(encoded.inline[first.id])
-    #expect(firstInline.map(\.base64) == [Data([0x89, 0x50, 0x4E, 0x47, 2]).base64EncodedString(),
-                                         Data([0x89, 0x50, 0x4E, 0x47, 3]).base64EncodedString()])
+    #expect(
+      firstInline.map(\.base64) == [
+        Data([0x89, 0x50, 0x4E, 0x47, 2]).base64EncodedString(),
+        Data([0x89, 0x50, 0x4E, 0x47, 3]).base64EncodedString(),
+      ])
     let text = HarnessImages.text(first, omitted: encoded.omitted[first.id])
     #expect(text.contains("[Image not resent: \(paths[0])]"))
     #expect(text.contains("[Image not resent: \(paths[1])]"))
@@ -161,7 +164,8 @@ struct HarnessReleaseEdgeCaseTests {
     ] {
       #expect(HarnessRunner.isDroppedConnection(URLError(code)), "\(code)")
     }
-    for code in [URLError.Code.cancelled, .badURL, .userAuthenticationRequired, .badServerResponse] {
+    for code in [URLError.Code.cancelled, .badURL, .userAuthenticationRequired, .badServerResponse]
+    {
       #expect(!HarnessRunner.isDroppedConnection(URLError(code)), "\(code)")
     }
     #expect(!HarnessRunner.isDroppedConnection(CancellationError()))

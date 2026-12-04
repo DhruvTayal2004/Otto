@@ -334,7 +334,8 @@ public final class ApplicationServices: ObservableObject {
   public lazy var telegram = TelegramConnector(services: self)
   public lazy var smtp = SMTPConnector(workspacePath: defaultWorkspacePath)
   public lazy var connectorAccess = ConnectorAccessStore(workspacePath: defaultWorkspacePath)
-  public lazy var proactiveSuggestions = ProactiveSuggestionStore(workspacePath: defaultWorkspacePath)
+  public lazy var proactiveSuggestions = ProactiveSuggestionStore(
+    workspacePath: defaultWorkspacePath)
   public lazy var proactiveWatchers = ProactiveWatcherStore(workspacePath: defaultWorkspacePath)
   /// The live Proactive Engine; see `proactive`.
   var proactiveRuntimeStorage: ProactiveRuntime?

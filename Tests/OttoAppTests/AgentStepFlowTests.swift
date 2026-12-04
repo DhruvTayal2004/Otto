@@ -74,7 +74,8 @@ struct AgentStepFlowTests {
 
   @Test("Long runs use the list header instead of the flow")
   func longRun() {
-    let entries = [reasoning] + (1...7).map { tool("Read", "/f\($0)") } + [failure("Permission denied")]
+    let entries =
+      [reasoning] + (1...7).map { tool("Read", "/f\($0)") } + [failure("Permission denied")]
     let summary = AgentStepGroupSummary(entries: entries)
     #expect(!summary.showsFlow)
     #expect(summary.header == "Thought through 8 steps · 1 needs a look")

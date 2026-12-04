@@ -233,7 +233,8 @@ public enum HomeNewUpdates {
   /// A first guess at the source list's height, used before SwiftUI has measured it so the
   /// popover opens near its real size instead of collapsing. `other` rows count only when
   /// that section is expanded; its header always shows.
-  public static func estimatedSourcesListHeight(_ groups: SourceGroups, showsOther: Bool) -> Double {
+  public static func estimatedSourcesListHeight(_ groups: SourceGroups, showsOther: Bool) -> Double
+  {
     let sections = [groups.local, groups.connected, groups.other].filter { !$0.isEmpty }.count
     guard sections > 0 else { return 24 }
     let rows = groups.local.count + groups.connected.count + (showsOther ? groups.other.count : 0)
@@ -252,7 +253,9 @@ public enum HomeNewUpdates {
   public static func plainSourceProblem(_ raw: String?) -> String? {
     guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     // Otto's own line for a failed MCP read already names the source in plain English.
-    if ProactiveMCPErrorPayload.isPlainMessage(raw) { return ProactiveSanitizer.clean(raw, limit: 120) }
+    if ProactiveMCPErrorPayload.isPlainMessage(raw) {
+      return ProactiveSanitizer.clean(raw, limit: 120)
+    }
     let error = raw.lowercased()
     if (error.contains("rate") && error.contains("limit")) || error.contains("429") {
       return "Busy right now. Otto will try again later."
@@ -504,13 +507,17 @@ public final class HomeNewUpdatesModel: ObservableObject {
         return .startSession(
           prompt: HomeNewUpdates.handoffPrompt(for: suggestion, actionPrompt: prompt))
       case .openURL(let url):
-        let base = suggestion ?? ProactiveSuggestion(
-          title: item.title, reason: item.reason ?? "", source: item.source ?? "",
-          proposedAction: .openURL(url))
+        let base =
+          suggestion
+          ?? ProactiveSuggestion(
+            title: item.title, reason: item.reason ?? "", source: item.source ?? "",
+            proposedAction: .openURL(url))
         return .startSession(
           prompt: HomeNewUpdates.handoffPrompt(
             for: base,
-            actionPrompt: "Link: \(url)\nLook into this, work out what is needed and propose next steps or a draft."))
+            actionPrompt:
+              "Link: \(url)\nLook into this, work out what is needed and propose next steps or a draft."
+          ))
       case .routineProposed:
         return .none
       }

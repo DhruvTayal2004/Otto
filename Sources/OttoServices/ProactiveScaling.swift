@@ -45,7 +45,8 @@ public final class ProactiveConcurrencyLimiter: @unchecked Sendable {
       return nextWaiterID
     }
     try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
         let outcome: Result<Void, Error>? = lock.withLock {
           if Task.isCancelled { return .failure(CancellationError()) }
           if inUse < limit {
@@ -143,7 +144,8 @@ public enum ProactiveDeadline {
   /// Waits for `task` for at most `deadline` (forever when nil). Returns true when it finished
   /// in time. It never waits on a straggler: on timeout, or when the caller is cancelled, it
   /// returns false at once and leaves cancelling `task` to the caller.
-  public static func wait<T: Sendable>(for task: Task<T, Never>, deadline: Duration?) async -> Bool {
+  public static func wait<T: Sendable>(for task: Task<T, Never>, deadline: Duration?) async -> Bool
+  {
     let gate = Gate()
     return await withTaskCancellationHandler {
       await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -196,7 +198,8 @@ public enum ProactiveDeadline {
     }
 
     func finish(_ value: Bool) {
-      let (pending, tasks): (CheckedContinuation<Bool, Never>?, [Task<Void, Never>]) = lock.withLock {
+      let (pending, tasks): (CheckedContinuation<Bool, Never>?, [Task<Void, Never>]) = lock.withLock
+      {
         guard !done else { return (nil, []) }
         guard let continuation else {
           if early == nil { early = value }

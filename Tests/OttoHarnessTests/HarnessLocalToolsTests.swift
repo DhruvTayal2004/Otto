@@ -48,7 +48,10 @@ struct HarnessLocalToolsTests {
       try await tools.execute(
         Self.call(
           "edit_file",
-          ["path": .string("code.swift"), "old_string": .string("= 1"), "new_string": .string("= 2")]))
+          [
+            "path": .string("code.swift"), "old_string": .string("= 1"),
+            "new_string": .string("= 2"),
+          ]))
     }
     _ = try await tools.execute(
       Self.call(
@@ -93,7 +96,9 @@ struct HarnessLocalToolsTests {
   func globFiles() async throws {
     let directory = try TestDirectory()
     defer { directory.remove() }
-    for path in ["Sources/A.swift", "Sources/Sub/B.swift", ".build/C.swift", "node_modules/D.swift", "E.md"] {
+    for path in [
+      "Sources/A.swift", "Sources/Sub/B.swift", ".build/C.swift", "node_modules/D.swift", "E.md",
+    ] {
       let url = directory.url.appending(path: path)
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -105,7 +110,8 @@ struct HarnessLocalToolsTests {
     #expect(!deep.contains("C.swift") && !deep.contains("D.swift"))
     let byName = try await tools.execute(Self.call("glob", ["pattern": .string("*.{md,txt}")]))
     #expect(byName.contains("E.md") && !byName.contains("swift"))
-    let shallow = try await tools.execute(Self.call("glob", ["pattern": .string("Sources/*.swift")]))
+    let shallow = try await tools.execute(
+      Self.call("glob", ["pattern": .string("Sources/*.swift")]))
     #expect(shallow.contains("Sources/A.swift") && !shallow.contains("B.swift"))
   }
 
@@ -192,7 +198,8 @@ struct HarnessLocalToolsTests {
         #expect(message.contains("read-only"))
       }
     }
-    #expect(try String(contentsOf: directory.url.appending(path: "f.txt"), encoding: .utf8) == "keep")
+    #expect(
+      try String(contentsOf: directory.url.appending(path: "f.txt"), encoding: .utf8) == "keep")
     #expect(!FileManager.default.fileExists(atPath: directory.url.appending(path: "g.txt").path))
   }
 
@@ -225,7 +232,8 @@ struct HarnessLocalToolsTests {
     // Inside the workspace, including a `..` that stays inside, is fine.
     _ = try await tools.execute(
       Self.call("write_file", ["path": .string("a/../inside.txt"), "content": .string("ok")]))
-    #expect(FileManager.default.fileExists(atPath: workspace.url.appending(path: "inside.txt").path))
+    #expect(
+      FileManager.default.fileExists(atPath: workspace.url.appending(path: "inside.txt").path))
     // exec_command is allowed in workspace-write mode.
     let exec = try await tools.execute(Self.call("exec_command", ["command": .string("echo hi")]))
     #expect(exec.contains("Exit code: 0"))
@@ -249,7 +257,8 @@ struct HarnessLocalToolsTests {
   func definitions() {
     let names = HarnessLocalTools.definitions.map(\.name)
     #expect(Set(names) == HarnessLocalTools.names)
-    #expect(HarnessToolNaming.safeNames(HarnessLocalTools.definitions).keys.sorted() == names.sorted())
+    #expect(
+      HarnessToolNaming.safeNames(HarnessLocalTools.definitions).keys.sorted() == names.sorted())
     // An Otto tool with a colliding name is exposed under a suffix, never over a built-in.
     let mapped = HarnessToolNaming.safeNames(
       HarnessLocalTools.definitions

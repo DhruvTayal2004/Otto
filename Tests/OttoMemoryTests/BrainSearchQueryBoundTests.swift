@@ -59,7 +59,8 @@ struct BrainSearchQueryBoundTests {
           id: "note-\(index)", type: .wiki, project: "fixture", title: "Note \(index)",
           body: "Pricing decision \(index). \(filler)", author: "user"), expectedRevision: nil)
     }
-    let paste = String(repeating: "pricing roadmap notes filler1 filler2 and the rest of it. ", count: 700)
+    let paste = String(
+      repeating: "pricing roadmap notes filler1 filler2 and the rest of it. ", count: 700)
     #expect(paste.utf8.count > 40_000)
     let clock = ContinuousClock()
     let started = clock.now

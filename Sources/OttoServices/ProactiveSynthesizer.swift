@@ -114,7 +114,9 @@ public struct ProactiveSynthesizer: Sendable {
   }
 
   static func sourceLabel(_ signal: ProactiveSignal) -> String {
-    if let connector = signal.sourceConnector { return ProactiveSanitizer.clean(connector, limit: 30) }
+    if let connector = signal.sourceConnector {
+      return ProactiveSanitizer.clean(connector, limit: 30)
+    }
     switch signal.kind {
     case .githubRepo: return "GitHub"
     case .gitWorkspace: return "Git"
@@ -150,11 +152,13 @@ public struct ProactiveSynthesizer: Sendable {
       if !$0.contains($1) { $0.append($1) }
     }
     // Independent sources agreeing is what makes a digest worth more than one alert.
-    let corroboration = min(0.95, 0.45 + 0.15 * Double(sources.count) + 0.05 * Double(signals.count - 1))
+    let corroboration = min(
+      0.95, 0.45 + 0.15 * Double(sources.count) + 0.05 * Double(signals.count - 1))
     let urgency = signals.map(\.urgency).max() ?? .normal
 
     guard signals.count > 1, let projectID, let projectName else {
-      var single = ProactiveSuggestion(signal: lead, source: lead.metadata["source"] ?? lead.metadata["watcher"] ?? "Otto")
+      var single = ProactiveSuggestion(
+        signal: lead, source: lead.metadata["source"] ?? lead.metadata["watcher"] ?? "Otto")
       single.projectID = lead.projectID ?? projectID
       single.projectName = lead.projectName ?? projectName
       // Whatever the checker wrote, nothing credential-shaped reaches Home or a push.
@@ -259,7 +263,9 @@ public actor ProactiveLearningLoop {
 
     /// Positive for what the person acts on, negative for what they wave away.
     public var delta: Double {
-      max(-0.45, min(0.45, 0.08 * Double(accepted) + 0.12 * Double(promoted) - 0.1 * Double(dismissed)))
+      max(
+        -0.45,
+        min(0.45, 0.08 * Double(accepted) + 0.12 * Double(promoted) - 0.1 * Double(dismissed)))
     }
   }
 
@@ -284,8 +290,11 @@ public actor ProactiveLearningLoop {
   private let fileURL: URL
 
   public init(workspacePath: String) {
-    fileURL = URL(fileURLWithPath: workspacePath).appending(path: ".otto/proactive/preferences.json")
-    if let saved = WorkspaceJSONFile.loadRecovering(State.self, from: fileURL, fileManager: .default) {
+    fileURL = URL(fileURLWithPath: workspacePath).appending(
+      path: ".otto/proactive/preferences.json")
+    if let saved = WorkspaceJSONFile.loadRecovering(
+      State.self, from: fileURL, fileManager: .default)
+    {
       state = saved
     }
   }
@@ -307,11 +316,15 @@ public actor ProactiveLearningLoop {
   {
     var keys: [String] = []
     if let projectID = suggestion.projectID { keys.append(ProactiveSourceKey.project(projectID)) }
-    if let connector = suggestion.sourceConnector { keys.append("connector:\(connector.lowercased())") }
+    if let connector = suggestion.sourceConnector {
+      keys.append("connector:\(connector.lowercased())")
+    }
     if let kind = suggestion.watcherKind { keys.append("kind:\(kind.rawValue)") }
     for signal in signals {
       keys.append("kind:\(signal.kind.rawValue)")
-      if let connector = signal.sourceConnector { keys.append("connector:\(connector.lowercased())") }
+      if let connector = signal.sourceConnector {
+        keys.append("connector:\(connector.lowercased())")
+      }
     }
     if !suggestion.isProjectDigest { keys.append("source:\(suggestion.source.lowercased())") }
     return keys.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
@@ -397,14 +410,16 @@ public actor ProactiveLearningLoop {
     var lines = (existing?.body ?? "").split(separator: "\n").map(String.init)
       .filter { $0.hasPrefix("- ") }
     // A line differing only by timestamp is the same observation.
-    let known = Set(lines.map { $0.split(separator: "·", maxSplits: 1).last.map(String.init) ?? $0 })
+    let known = Set(
+      lines.map { $0.split(separator: "·", maxSplits: 1).last.map(String.init) ?? $0 })
     let fresh = newLines.filter {
       !known.contains($0.split(separator: "·", maxSplits: 1).last.map(String.init) ?? $0)
     }
     guard !fresh.isEmpty || approved else { return nil }
     lines += fresh
     if approved {
-      lines.append("- \(stamp.prefix(16)) · The person chose “Do it” on a suggestion built from these.")
+      lines.append(
+        "- \(stamp.prefix(16)) · The person chose “Do it” on a suggestion built from these.")
     }
     lines = Array(lines.suffix(Self.maxPulseLines))
     var body = ProactiveSanitizer.redact(header + "\n\n" + lines.joined(separator: "\n"))
@@ -418,10 +433,13 @@ public actor ProactiveLearningLoop {
       sourceIDs.append(Self.suggestionSourcePrefix + suggestionID.uuidString.lowercased())
     }
     sourceIDs += signals.map { "proactive-signal:" + Self.shortHash($0.fingerprint) }
-    sourceIDs += signals.compactMap { $0.sourceConnector.map { "connector:" + MemoryRecord.slug(from: $0) } }
+    sourceIDs += signals.compactMap {
+      $0.sourceConnector.map { "connector:" + MemoryRecord.slug(from: $0) }
+    }
     var uniqueSources: [String] = []
     for source in sourceIDs where !uniqueSources.contains(source) { uniqueSources.append(source) }
-    let external = signals.contains(where: \.isExternal) || existing?.tags.contains("untrusted-external") == true
+    let external =
+      signals.contains(where: \.isExternal) || existing?.tags.contains("untrusted-external") == true
     var tags = ["proactive", "project-pulse"]
     if external { tags.append("untrusted-external") }
     let record = MemoryRecord(

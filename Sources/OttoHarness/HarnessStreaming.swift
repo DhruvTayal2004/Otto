@@ -168,9 +168,11 @@ struct AnthropicStreamAccumulator {
       case "input_json_delta":
         partialJSON[index, default: ""] += delta["partial_json"] as? String ?? ""
       case "thinking_delta":
-        block["thinking"] = (block["thinking"] as? String ?? "") + (delta["thinking"] as? String ?? "")
+        block["thinking"] =
+          (block["thinking"] as? String ?? "") + (delta["thinking"] as? String ?? "")
       case "signature_delta":
-        block["signature"] = (block["signature"] as? String ?? "") + (delta["signature"] as? String ?? "")
+        block["signature"] =
+          (block["signature"] as? String ?? "") + (delta["signature"] as? String ?? "")
       default: break
       }
     case "message_delta":
@@ -217,7 +219,8 @@ struct ResponsesStreamAccumulator {
     case "response.failed":
       let response = object["response"] as? [String: Any]
       let error = response?["error"] as? [String: Any]
-      throw HarnessError.providerRequestFailed(error?["message"] as? String ?? "The response failed.")
+      throw HarnessError.providerRequestFailed(
+        error?["message"] as? String ?? "The response failed.")
     case "error":
       throw HarnessError.providerRequestFailed(
         object["message"] as? String

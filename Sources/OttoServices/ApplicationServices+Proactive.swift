@@ -307,7 +307,9 @@ public final class ProactiveRuntime {
       return report
     }
     var pruned = 0
-    if let services { pruned = (try? await services.proactiveSuggestions.pruneExpired(now: now)) ?? 0 }
+    if let services {
+      pruned = (try? await services.proactiveSuggestions.pruneExpired(now: now)) ?? 0
+    }
     let run = await engine.runWatchersDetailed(
       now: now, forceAll: forceAll, options: options, deadline: deadline)
     // Turned off, snoozed or a source opted out while the reads were in flight: what they
@@ -540,8 +542,8 @@ public final class ProactiveRuntime {
     #if canImport(AppKit)
       let center = NSWorkspace.shared.notificationCenter
       observers = [
-        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main)
-        { [weak self] _ in
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
+          [weak self] _ in
           MainActor.assumeIsolated { self?.systemWillSleep() }
         },
         center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
@@ -581,7 +583,9 @@ extension ApplicationServices {
   {
     let projects = conversationProjects.projects
       .filter { !$0.sourceFolders.isEmpty }
-      .map { ProactiveAutoTapInventory.Project(id: $0.id, name: $0.name, folders: $0.sourceFolders) }
+      .map {
+        ProactiveAutoTapInventory.Project(id: $0.id, name: $0.name, folders: $0.sourceFolders)
+      }
     let cards = homeCards.cards
       .filter { card in card.rows.contains { $0.number != nil } }
       .map { ProactiveAutoTapInventory.HomeCardRef(id: $0.id, title: $0.title) }

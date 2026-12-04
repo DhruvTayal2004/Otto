@@ -29,7 +29,8 @@ struct TranscriptCapReleaseEdgeCaseTests {
     for index in 1...80 {
       turns.append(Turn(role: .user, text: "question \(index)"))
       for step in 1...5 {
-        turns.append(Turn(role: .activity, text: "read \(index)-\(step)", kind: .toolCall, detail: "Read"))
+        turns.append(
+          Turn(role: .activity, text: "read \(index)-\(step)", kind: .toolCall, detail: "Read"))
       }
       turns.append(Turn(role: .assistant, text: "answer \(index)"))
     }

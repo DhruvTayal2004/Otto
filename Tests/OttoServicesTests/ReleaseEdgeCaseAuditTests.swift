@@ -59,7 +59,8 @@ struct ReleaseEdgeCaseAuditTests {
 
   @Test("Tool names are matched however the provider spells them; reads need nothing")
   func toolNameNormalisation() {
-    #expect(RoutinePermissionPreflight.capability(forTool: "mcp__otto__browser_open_tab") == .browser)
+    #expect(
+      RoutinePermissionPreflight.capability(forTool: "mcp__otto__browser_open_tab") == .browser)
     #expect(RoutinePermissionPreflight.capability(forTool: " Bash ") == .shell)
     #expect(RoutinePermissionPreflight.capability(forTool: "mcp__otto__terminal_run") == .shell)
     #expect(RoutinePermissionPreflight.capability(forTool: "telegram_send") == .messaging)
@@ -96,7 +97,9 @@ struct ReleaseEdgeCaseAuditTests {
 
     // A last error with no failure count still needs attention.
     routine.lastError = "Not started: missing access"
-    #expect(routine.health == RoutineHealth(status: .needsAttention, reason: "Not started: missing access"))
+    #expect(
+      routine.health
+        == RoutineHealth(status: .needsAttention, reason: "Not started: missing access"))
 
     // Turned off wins over everything, and says why when its bot was archived.
     routine.consecutiveFailures = 9
@@ -173,8 +176,10 @@ struct ReleaseEdgeCaseAuditTests {
     decisions.append(Self.decide(&throttle, source, "z", at: later))
     #expect(
       decisions
-        == [.send, .send, .send, .throttled(notify: true), .throttled(notify: false),
-          .send, .send, .send, .throttled(notify: true)])
+        == [
+          .send, .send, .send, .throttled(notify: true), .throttled(notify: false),
+          .send, .send, .send, .throttled(notify: true),
+        ])
     // Switching Telegram approvals off and on clears everything.
     throttle.reset()
     #expect(Self.decide(&throttle, source, "after", at: later) == .send)
@@ -249,7 +254,9 @@ struct ReleaseEdgeCaseAuditTests {
     let url = root.appending(path: "locked.png")
     try Data([1, 2, 3]).write(to: url)
     try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
-    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
     #expect(Self.refusal(url.path) == .unreadable)
   }
 
@@ -286,7 +293,8 @@ struct ReleaseEdgeCaseAuditTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let fm = FileManager.default
     let secret = root.appending(path: "home/.pgpass")
-    try fm.createDirectory(at: secret.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createDirectory(
+      at: secret.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("db:5432:*:u:p".utf8).write(to: secret)
     let hop = root.appending(path: "hop.txt")
     try fm.createSymbolicLink(atPath: hop.path, withDestinationPath: secret.path)

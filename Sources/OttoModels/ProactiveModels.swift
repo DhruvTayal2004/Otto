@@ -42,8 +42,9 @@ public struct QuietHoursPolicy: Codable, Sendable, Equatable {
   public var endHour: Int
   public var allowUrgentBypass: Bool
 
-  public init(enabled: Bool = true, startHour: Int = 22, endHour: Int = 7, allowUrgentBypass: Bool = true)
-  {
+  public init(
+    enabled: Bool = true, startHour: Int = 22, endHour: Int = 7, allowUrgentBypass: Bool = true
+  ) {
     self.enabled = enabled
     self.startHour = min(max(startHour, 0), 23)
     self.endHour = min(max(endHour, 0), 23)
@@ -426,8 +427,9 @@ public struct ProactiveRoutineBlueprint: Codable, Sendable, Equatable {
   public var agent: String?
   public var sourceSuggestionID: UUID
 
-  public init(name: String, cron: String, prompt: String, agent: String? = nil, sourceSuggestionID: UUID)
-  {
+  public init(
+    name: String, cron: String, prompt: String, agent: String? = nil, sourceSuggestionID: UUID
+  ) {
     self.name = name
     self.cron = cron
     self.prompt = prompt
@@ -747,7 +749,8 @@ public enum ProactiveSourceKey {
     var output = ""
     for character in lowered.prefix(80) {
       output.append(
-        character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == "_")
+        character.isASCII
+          && (character.isLetter || character.isNumber || character == "-" || character == "_")
           ? character : "-")
     }
     return output

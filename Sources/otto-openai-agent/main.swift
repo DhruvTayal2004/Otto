@@ -135,7 +135,7 @@ private enum OttoOpenAIAgent {
       }
       let turn = Task { try await run(options) }
       let signals = cancelOnTermination(turn)
-      defer { signals.forEach { $0.cancel() } }
+      defer { for signal in signals { signal.cancel() } }
       try await turn.value
     } catch {
       emit(["type": "turn.failed", "message": error.localizedDescription])

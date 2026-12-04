@@ -154,7 +154,9 @@ struct HarnessStreamingTests {
       if body?["stream"] as? Bool == true {
         return (200, Data(sse.utf8))
       }
-      return (200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"plain"}}]}"#.utf8))
+      return (
+        200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"plain"}}]}"#.utf8)
+      )
     }
     let backend = OpenAIChatCompletionsBackend(
       apiKey: "", providerID: "local", providerDisplayName: "Local",
@@ -177,7 +179,9 @@ struct HarnessStreamingTests {
       if body?["stream"] as? Bool == true {
         return (400, Data(#"{"error":{"message":"stream not supported"}}"#.utf8))
       }
-      return (200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"plain"}}]}"#.utf8))
+      return (
+        200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"plain"}}]}"#.utf8)
+      )
     }
     let fallback = try await OpenAIChatCompletionsBackend(
       apiKey: "", providerID: "local", providerDisplayName: "Local",
@@ -196,9 +200,12 @@ struct HarnessStreamingTests {
     let directory = try TestDirectory()
     defer { directory.remove() }
     let backend = StreamingBackend(replies: [
-      (["Let me ", "check"], HarnessBackendResponse(
-        providerContinuation: .string("r1"), text: "Let me check",
-        toolCalls: [HarnessToolCall(id: "c1", name: "notes_read", arguments: .object([:]))])),
+      (
+        ["Let me ", "check"],
+        HarnessBackendResponse(
+          providerContinuation: .string("r1"), text: "Let me check",
+          toolCalls: [HarnessToolCall(id: "c1", name: "notes_read", arguments: .object([:]))])
+      ),
       (["The ", "answer"], HarnessBackendResponse(text: "The answer")),
     ])
     let events = Events()
@@ -300,7 +307,8 @@ struct HarnessStreamingTests {
     #expect(await catalog.activeTools().map(\.name).contains("routine_create"))
 
     let found = try await catalog.handleMetaCall(
-      HarnessToolCall(id: "2", name: "search_otto_tools", arguments: .object(["query": .string("tickets")])))
+      HarnessToolCall(
+        id: "2", name: "search_otto_tools", arguments: .object(["query": .string("tickets")])))
     #expect(found.contains("ticket_list"))
     #expect(await catalog.isActive("ticket_list"))
     #expect(!(await catalog.isActive("media_play")))
@@ -332,8 +340,10 @@ struct HarnessStreamingTests {
     let executor = HarnessCompositeExecutor(
       local: HarnessLocalTools(workingDirectory: directory.url, permissionMode: .readOnly),
       catalog: catalog, remote: remote,
-      actualNames: ["routine_create": "routine.create", "media_play": "media.play",
-        "docs_read": "docs.read", "browser_open": "browser.open", "ticket_list": "ticket.list"])
+      actualNames: [
+        "routine_create": "routine.create", "media_play": "media.play",
+        "docs_read": "docs.read", "browser_open": "browser.open", "ticket_list": "ticket.list",
+      ])
     _ = try await HarnessRunner(sessionStore: HarnessSessionStore(rootURL: directory.url)).run(
       HarnessTurnRequest(
         providerID: "local", modelID: "m", systemInstructions: "", prompt: "schedule it",
@@ -355,7 +365,9 @@ struct HarnessStreamingTests {
     let executor = HarnessCompositeExecutor(
       local: HarnessLocalTools(workingDirectory: directory.url, permissionMode: .unrestricted),
       catalog: Self.makeCatalog(), remote: nil,
-      actualNames: ["docs_read": "docs.read", "ticket_list": "ticket.list", "routine_create": "routine.create"])
+      actualNames: [
+        "docs_read": "docs.read", "ticket_list": "ticket.list", "routine_create": "routine.create",
+      ])
     func safe(_ name: String) -> Bool {
       executor.isParallelSafe(HarnessToolCall(id: "x", name: name, arguments: .object([:])))
     }

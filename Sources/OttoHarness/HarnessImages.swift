@@ -31,7 +31,8 @@ public enum HarnessImages {
     guard trailer.hasSuffix("]"), trailer.contains(trailerInstruction),
       let firstLineEnd = trailer.firstIndex(of: "\n")
     else { return (prompt, []) }
-    let listing = trailer[trailer.index(after: firstLineEnd)..<trailer.index(before: trailer.endIndex)]
+    let listing = trailer[
+      trailer.index(after: firstLineEnd)..<trailer.index(before: trailer.endIndex)]
     let paths = listing.split(whereSeparator: \.isNewline).compactMap { line -> String? in
       guard line.hasPrefix("- ") else { return nil }
       return String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
@@ -40,7 +41,11 @@ public enum HarnessImages {
     var images: [HarnessImageAttachment] = []
     var unusable: [String] = []
     for path in paths {
-      if let image = attachment(atPath: path) { images.append(image) } else { unusable.append(path) }
+      if let image = attachment(atPath: path) {
+        images.append(image)
+      } else {
+        unusable.append(path)
+      }
     }
     guard !images.isEmpty else { return (prompt, []) }
     let body = String(prompt[..<start])
@@ -58,7 +63,8 @@ public enum HarnessImages {
 
   /// A regular, readable png/jpeg/webp/gif file under the size cap.
   public static func attachment(atPath path: String) -> HarnessImageAttachment? {
-    let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath()
+    let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      .resolvingSymlinksInPath()
     guard let mimeType = mimeTypes[url.pathExtension.lowercased()],
       let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
       values.isRegularFile == true,

@@ -109,7 +109,9 @@ public enum ProactiveMCPRecipeResolver {
     let options = tool.argumentEnums[argument] ?? []
     func pick(_ preferred: [String]) -> String? {
       for wanted in preferred {
-        if let match = options.first(where: { normalized($0) == normalized(wanted) }) { return match }
+        if let match = options.first(where: { normalized($0) == normalized(wanted) }) {
+          return match
+        }
       }
       return nil
     }
@@ -142,9 +144,11 @@ public enum ProactiveMCPRecipeResolver {
       }
       if !options.isEmpty { return .value(options[0]) }
       guard required else { return .omit }
-      return .value(["order", "direction", "sortorder", "sortdirection"].contains(name) ? "desc" : "updated")
+      return .value(
+        ["order", "direction", "sortorder", "sortdirection"].contains(name) ? "desc" : "updated")
     case "state", "status":
-      if let chosen = pick(["open", "opened", "active", "in_progress", "started", "todo", "unread"]) {
+      if let chosen = pick(["open", "opened", "active", "in_progress", "started", "todo", "unread"])
+      {
         return .value(chosen)
       }
       if !options.isEmpty { return required ? .value(options[0]) : .omit }
@@ -227,7 +231,9 @@ public enum ProactiveMCPRecipeResolver {
   }
 
   /// Decides whether `tools` make a feed and, if so, how to read it with zero setup.
-  public static func resolve(serverName: String, tools: [ProactiveMCPTool]) -> ProactiveMCPResolution {
+  public static func resolve(serverName: String, tools: [ProactiveMCPTool])
+    -> ProactiveMCPResolution
+  {
     var best: (recipe: ProactiveMCPPollRecipe, score: Int)?
     for tool in tools where ProactiveReadOnlyToolPolicy.isAllowed(tool) {
       let words = Set(ProactiveReadOnlyToolPolicy.words(tool.name))
@@ -245,7 +251,9 @@ public enum ProactiveMCPRecipeResolver {
         score = Self.score(tool)
       }
       guard score > 0 else { continue }
-      if best.map({ score > $0.score || (score == $0.score && tool.name < $0.recipe.toolName) }) ?? true {
+      if best.map({ score > $0.score || (score == $0.score && tool.name < $0.recipe.toolName) })
+        ?? true
+      {
         best = (recipe, score)
       }
     }
@@ -273,12 +281,18 @@ public enum ProactiveMCPContainerPicker {
     "updated", "updated_at", "updatedAt", "last_activity", "lastActivity", "lastActivityAt",
     "last_message_at", "lastMessageAt", "latest", "last_read",
   ]
-  static let sizeKeys = ["num_members", "member_count", "memberCount", "membercount", "members_count"]
+  static let sizeKeys = [
+    "num_members", "member_count", "memberCount", "membercount", "members_count",
+  ]
 
   /// The `limit` most active containers that are not archived, muted or left.
-  public static func containers(from result: ProactiveMCPToolResult, limit: Int) -> [ProactiveMCPContainer] {
+  public static func containers(from result: ProactiveMCPToolResult, limit: Int)
+    -> [ProactiveMCPContainer]
+  {
     var records: [[String: JSONValue]] = []
-    if let structured = result.structured, let found = ProactiveMCPItemExtractor.records(in: structured) {
+    if let structured = result.structured,
+      let found = ProactiveMCPItemExtractor.records(in: structured)
+    {
       records = found
     } else if let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(result.text.utf8)),
       let found = ProactiveMCPItemExtractor.records(in: parsed)
@@ -298,7 +312,8 @@ public enum ProactiveMCPContainerPicker {
       if case .bool(false) = record["is_member"] ?? record["isMember"] { continue }
       ranked.append(
         (
-          ProactiveMCPContainer(id: id, name: ProactiveMCPItemExtractor.firstString(record, nameKeys)),
+          ProactiveMCPContainer(
+            id: id, name: ProactiveMCPItemExtractor.firstString(record, nameKeys)),
           number(record, recencyKeys), number(record, sizeKeys), order
         ))
     }
@@ -337,8 +352,9 @@ public enum ProactiveMCPContainerPicker {
   /// Some servers answer listings as CSV (`ID,Name,…`): each row becomes a record.
   static func csvRecords(_ text: String) -> [[String: JSONValue]] {
     let lines = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
-    guard let header = lines.first?.split(separator: ",", omittingEmptySubsequences: false)
-      .map({ $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }),
+    guard
+      let header = lines.first?.split(separator: ",", omittingEmptySubsequences: false)
+        .map({ $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }),
       header.contains(where: { ["id", "channelid", "channel_id"].contains($0.lowercased()) })
     else { return [] }
     return lines.dropFirst().prefix(500).map { line in
@@ -417,7 +433,8 @@ public struct ProactiveMCPPoller: Sendable {
     // A listing that failed (Slack's `{"ok": false, "error": "account_inactive"}`) is not "no
     // channels": it fails the poll, so the watcher keeps its baseline and shows the problem.
     try checkFailure(listing)
-    let limit = min(max(container.maxContainers ?? ProactiveMCPRecipeResolver.defaultMaxContainers, 1), 10)
+    let limit = min(
+      max(container.maxContainers ?? ProactiveMCPRecipeResolver.defaultMaxContainers, 1), 10)
     let containers = ProactiveMCPContainerPicker.containers(from: listing, limit: limit)
     var items: [ProactiveConnectorItem] = []
     var bytes = listing.text.utf8.count
@@ -503,7 +520,8 @@ public struct ProactiveMCPCatalogEntry: Codable, Sendable, Equatable {
     let identity =
       ProactiveSourceKey.normalizedServerName(server.name) + "\u{1f}"
       + (ProactiveMCPDiscovery.transportIdentity(server.transport) ?? "none")
-    return SHA256.hash(data: Data(identity.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    return SHA256.hash(data: Data(identity.utf8)).prefix(8).map { String(format: "%02x", $0) }
+      .joined()
   }
 }
 
@@ -518,8 +536,10 @@ public actor ProactiveMCPCatalogStore {
   private let fileURL: URL
 
   public init(workspacePath: String) {
-    fileURL = URL(fileURLWithPath: workspacePath).appending(path: ".otto/proactive/mcp-catalog.json")
-    if let saved = WorkspaceJSONFile.loadRecovering(File.self, from: fileURL, fileManager: .default) {
+    fileURL = URL(fileURLWithPath: workspacePath).appending(
+      path: ".otto/proactive/mcp-catalog.json")
+    if let saved = WorkspaceJSONFile.loadRecovering(File.self, from: fileURL, fileManager: .default)
+    {
       file = saved
     }
   }
