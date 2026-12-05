@@ -100,7 +100,7 @@ Kimi Code CLI (the TypeScript `kimi`, successor to the Python `kimi-cli`).
   into that flag; a real id is preferred if a future build emits one. Consequence: two Kimi nodes
   sharing one working directory would continue the same session, so parallel Kimi work wants
   isolated worktrees. For the same reason `ProviderSessionStore` cannot yet harvest a Kimi TUI
-  stint into the chat transcript, and Otto orchestration v1 still admits only Claude Code and Codex.
+  stint into the chat transcript, and Otto orchestration does not accept Kimi workers yet.
 - Kimi has no MCP launch flag: servers come from `mcp.json`, user-level under `~/.kimi-code` or
   project-level in the working directory. The adapter writes only the project-level
   `<workspace>/.kimi-code/mcp.json`, merging its own `otto` entry into any existing file (and removing a `muse` entry only when Muse
@@ -211,7 +211,7 @@ Grok Build TUI (`grok`), the xAI coding agent.
 - Headless runs pass `--disallowed-tools ask_user_question` so clarifying questions go through the otto `agent.ask_user` tool instead of Grok's TUI question card.
 - Canvas guidance and the memory bootstrap travel through `--rules`, Grok's extra-system-prompt channel. Continuations keep the canvas rules and skip the bootstrap already stored in the session.
 - MCP: no launch flag. Servers come from `~/.grok/config.toml` or the workspace's `.grok/config.toml`. Otto writes only the project-level file and only its `otto` entry (Muse-written `[mcp_servers.muse]` tables are removed; a user-authored `muse` server is kept). Env values are `${VAR}` references expanded by Grok at load time from the process environment, so the file stays identical for every node and two Grok nodes cannot overwrite each other's scoped token. `tool_timeout_sec` is one hour because `agent.ask_user` and permission approvals block on a human answer.
-- Otto orchestration v1 still admits only Claude Code and Codex.
+- Grok can take Otto orchestration assignments; reviewers stay Claude Code or Codex.
 
 ## Local OpenAI-compatible model endpoint (Otto Harness)
 

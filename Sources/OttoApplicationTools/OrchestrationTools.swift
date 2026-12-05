@@ -132,19 +132,37 @@ public struct OrchestrationCreateTool: OttoTool {
     self.store = store
     self.projectContext = projectContext
   }
+  /// Reviewers judge the integrated result, so they stay on the two providers whose sessions
+  /// Otto can harvest and review against.
+  static let reviewerProviders: Set<AgentProvider> = [.claudeCode, .codex]
+
+  /// Why `provider` cannot take an assignment, or nil when it can. Any coding agent can do the
+  /// implementation work, so planning and review can stay on one provider while other installed
+  /// tools carry the coding.
+  static func workerRejection(_ provider: AgentProvider) -> String? {
+    switch provider {
+    case .shell:
+      "A terminal cannot take an orchestration assignment; choose a coding agent"
+    case .kimi:
+      // Kimi has no session id in print mode and continues the folder's latest session, so two
+      // Kimi workers in one folder would share a conversation (docs/PROVIDER_ADAPTERS.md).
+      "Kimi cannot take orchestration assignments yet: parallel Kimi workers would share a session"
+    default:
+      nil
+    }
+  }
+
   public func call(_ input: OrchestrationCreateInput, context: ToolContext) async throws
     -> OrchestrationRun
   {
-    let v1Providers: Set<AgentProvider> = [.claudeCode, .codex]
-    guard v1Providers.contains(input.reviewerProvider) else {
+    guard Self.reviewerProviders.contains(input.reviewerProvider) else {
       throw ToolRegistryError.invalidInput(
-        "Otto orchestration v1 supports Claude Code and Codex reviewers")
+        "Otto orchestration supports Claude Code and Codex reviewers")
     }
     for assignment in input.assignments {
       guard let provider = assignment.provider else { continue }
-      guard v1Providers.contains(provider) else {
-        throw ToolRegistryError.invalidInput(
-          "Otto orchestration v1 supports Claude Code and Codex workers")
+      if let reason = Self.workerRejection(provider) {
+        throw ToolRegistryError.invalidInput(reason)
       }
       let strategy = assignment.executionStrategy ?? .direct
       guard strategy.isSupported(by: provider) else {
