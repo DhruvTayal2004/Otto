@@ -12,6 +12,8 @@ private struct PersistedAgentProfiles: Codable {
 public final class AgentProfileStore: ObservableObject {
   @Published public private(set) var profiles: [AgentProfile] = []
   @Published public private(set) var persistenceError: String?
+  /// Set when the saved bots could not be read at launch; shown to the person once.
+  public private(set) var recoveryNotice: String?
 
   private let fileURL: URL
   private let fileManager: FileManager
@@ -105,31 +107,27 @@ public final class AgentProfileStore: ObservableObject {
 
   private func load() {
     guard fileManager.fileExists(atPath: fileURL.path) else { return }
-    do {
-      let data = try Data(contentsOf: fileURL)
-      let decoder = JSONDecoder()
-      decoder.dateDecodingStrategy = .iso8601
-      let persisted = try decoder.decode(PersistedAgentProfiles.self, from: data)
-      profiles = persisted.profiles.sorted {
-        $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-      }
-      persistenceError = nil
-    } catch {
-      persistenceError = "Could not load custom agents: \(error.localizedDescription)"
+    // A bots file Otto cannot read is moved aside, never left to be overwritten by the next
+    // save, and the last good copy is used when there is one.
+    let persisted = WorkspaceJSONFile.loadRecovering(
+      PersistedAgentProfiles.self, from: fileURL, fileManager: fileManager)
+    profiles = (persisted?.profiles ?? []).sorted {
+      $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
     }
+    persistenceError = nil
+    guard !fileManager.fileExists(atPath: fileURL.path) else { return }
+    recoveryNotice =
+      persisted == nil
+      ? "Otto could not read your saved bots, so none are shown. The file it could not read was kept in this space's .otto folder, with \"corrupt\" in its name."
+      : "Otto could not read your saved bots, so it went back to the last good copy. Your most recent change to a bot may be missing. The file it could not read was kept in this space's .otto folder."
   }
 
   private func persist() throws {
     do {
-      try fileManager.createDirectory(
-        at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-      let encoder = JSONEncoder()
-      encoder.dateEncodingStrategy = .iso8601
-      encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-      let data = try encoder.encode(
+      try WorkspaceJSONFile.saveKeepingBackup(
         PersistedAgentProfiles(
-          schemaVersion: AgentProfile.currentSchemaVersion, profiles: profiles))
-      try data.write(to: fileURL, options: .atomic)
+          schemaVersion: AgentProfile.currentSchemaVersion, profiles: profiles),
+        to: fileURL, fileManager: fileManager)
       persistenceError = nil
     } catch {
       persistenceError = "Could not save custom agents: \(error.localizedDescription)"

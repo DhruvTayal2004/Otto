@@ -19,6 +19,8 @@ public final class OttoProfileRegistry: ObservableObject {
     case folderExists(String)
     case notAFolder(String)
     case unavailable(String)
+    /// The space's folder cannot be read; the text already says what to do.
+    case folderBlocked(String)
     public var errorDescription: String? {
       switch self {
       case .invalidName: "Use a profile name of 1–40 characters."
@@ -31,6 +33,7 @@ public final class OttoProfileRegistry: ObservableObject {
       case .notAFolder(let path): "\(path) is not a folder."
       case .folderExists(let path): "A different folder already uses \(path)."
       case .unavailable(let reason): "Profiles could not be saved: \(reason)"
+      case .folderBlocked(let explanation): explanation
       }
     }
   }

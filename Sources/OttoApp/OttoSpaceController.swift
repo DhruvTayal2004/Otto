@@ -214,6 +214,10 @@ final class OttoSpaceController: ObservableObject {
     -> OttoSpaceRuntime
   {
     let locations = registry.locations(for: profile)
+    // An unreadable folder would open as a space with sessions but no bots; refuse instead.
+    if let blocked = WorkspaceAccess.probe(profile.workspacePath).explanation {
+      throw OttoProfileRegistry.RegistryError.folderBlocked(blocked)
+    }
     OttoWorkspaceMigration.migrateStateFolder(workspacePath: profile.workspacePath)
     try FileManager.default.createDirectory(
       at: URL(fileURLWithPath: locations.databasePath).deletingLastPathComponent(),

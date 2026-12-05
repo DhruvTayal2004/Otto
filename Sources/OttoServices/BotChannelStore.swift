@@ -176,21 +176,19 @@ public final class BotChannelStore: ObservableObject {
   }
 
   private func load() {
-    do {
-      if let persisted = try WorkspaceJSONFile.load(
-        PersistedBotChannels.self, from: fileURL, fileManager: fileManager)
-      {
-        channels = persisted.channels
-      }
-      persistenceError = nil
-    } catch {
-      persistenceError = "Could not load bot channels: \(error.localizedDescription)"
+    // A channels file Otto cannot read is moved aside rather than overwritten by the next save,
+    // and the last good copy is used when there is one.
+    if let persisted = WorkspaceJSONFile.loadRecovering(
+      PersistedBotChannels.self, from: fileURL, fileManager: fileManager)
+    {
+      channels = persisted.channels
     }
+    persistenceError = nil
   }
 
   private func persist() throws {
     do {
-      try WorkspaceJSONFile.save(
+      try WorkspaceJSONFile.saveKeepingBackup(
         PersistedBotChannels(schemaVersion: Self.currentSchemaVersion, channels: channels),
         to: fileURL,
         fileManager: fileManager

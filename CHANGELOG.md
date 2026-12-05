@@ -6,6 +6,13 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
+## 0.2.21 — 2026-12-05
+
+### Fixed
+
+- **Bots no longer turn into sessions after an update.** After an update macOS can ask again whether Otto may use your Documents folder. If that was refused, Otto opened with every bot missing and their conversations listed as plain sessions, as though the bots had been deleted. They had not: Otto simply could not read the folder they are saved in. Otto now checks the folder before it opens and, when macOS is blocking it, tells you so, takes you to the right place in System Settings and carries on once access is back. **If your bots went missing:** open System Settings → Privacy & Security → Files and Folders → Otto, switch on Documents Folder, then quit and reopen Otto. Your bots return with everything they know.
+- **A damaged bots file can no longer be overwritten.** If Otto cannot read the file that holds your bots, it keeps that file, goes back to the last good copy and tells you, instead of starting empty and saving over it the next time you hire a bot.
+
 ### New
 
 - **Google Antigravity is now an agent you can pick.** If you have the Antigravity CLI installed and signed in with Google, Otto can start Antigravity sessions, use it for bots, automations and voice, and resume its conversations, on the models your Google plan includes. Otto runs Google's own unmodified `agy` in its headless mode on your own sign-in, which is the use Google's terms allow for other apps; it never reads or passes on your Google credentials. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, run `~/.local/bin/agy` once to sign in, then choose Antigravity from the agent list. Headless Antigravity cannot stop to ask permission, so Otto's permission modes decide up front what it may do: read-only looks but never writes or runs commands, the default lets it edit files in its folder and run commands in Antigravity's sandbox, and unrestricted allows everything.

@@ -62,6 +62,9 @@ struct OttoApp: App {
       let fallbackWorkspace = defaultWorkspacePath()
     #endif
     let workspacePath = explicitWorkspace ?? profile?.workspacePath ?? fallbackWorkspace
+    // A folder macOS will not let Otto read would load as a space with sessions and no bots.
+    // Stop here, before any store opens, until the folder can be read.
+    if !isIsolatedPreview { WorkspaceAccessGate.waitUntilReadable(workspacePath) }
     // Every profile's `.muse` state folder becomes `.otto` before its stores open.
     var workspaceLines: [String] = []
     for path in Set((profileRegistry?.profiles.map(\.workspacePath) ?? []) + [workspacePath]) {
@@ -457,6 +460,20 @@ private final class OttoApplicationDelegate: NSObject, NSApplicationDelegate {
       return
     }
     presentRenameNoticeIfNeeded()
+    presentBotRecoveryNoticeIfNeeded()
+  }
+
+  /// Says so when the saved bots could not be read, instead of opening with some missing.
+  private func presentBotRecoveryNoticeIfNeeded() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+      guard let notice = self?.spaces?.active.services.agentProfiles.recoveryNotice else { return }
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Otto had trouble reading your bots"
+      alert.informativeText = notice
+      alert.addButton(withTitle: "OK")
+      alert.runModal()
+    }
   }
 
   /// One time, and only for people whose Muse data was carried over: explain the new name and
