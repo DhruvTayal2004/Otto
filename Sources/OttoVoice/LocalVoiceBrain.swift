@@ -97,9 +97,11 @@ public enum ClaudeCodeSignIn {
     return loggedIn ? .signedIn : .signedOut
   }
 
-  /// Asks the tool itself, with a short time limit so a stuck tool cannot hold voice up.
+  /// Asks the tool itself, with a short time limit so a stuck tool cannot hold voice up. Nothing
+  /// here waits on the tool's pipe: a helper the tool left behind can keep that pipe open long
+  /// after the tool is stopped, and waiting for it to close would stall voice (and a thread).
   public static func check(executable: URL, timeout: TimeInterval = 5) async -> Status {
-    await Task.detached {
+    await withCheckedContinuation { continuation in
       let process = Process()
       process.executableURL = executable
       process.arguments = ["auth", "status", "--json"]
@@ -108,36 +110,70 @@ public enum ClaudeCodeSignIn {
       process.standardOutput = pipe
       process.standardError = FileHandle.nullDevice
       process.standardInput = FileHandle.nullDevice
-      do { try process.run() } catch { return Status.unknown }
-      let running = process
-      let timedOut = LockedFlag()
-      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-        if running.isRunning {
-          timedOut.set()
-          running.terminate()
+      let reader = pipe.fileHandleForReading
+      let collected = LockedBuffer()
+      let finish = LockedFlag()
+      let conclude: @Sendable (Bool) -> Void = { timedOut in
+        guard finish.setOnce() else { return }
+        reader.readabilityHandler = nil
+        try? reader.close()
+        continuation.resume(
+          returning: timedOut ? .unknown : ClaudeCodeSignIn.status(fromOutput: collected.text))
+      }
+      reader.readabilityHandler = { handle in
+        let chunk = handle.availableData
+        if chunk.isEmpty {
+          handle.readabilityHandler = nil
+        } else {
+          collected.append(chunk)
         }
       }
-      let data = pipe.fileHandleForReading.readDataToEndOfFile()
-      process.waitUntilExit()
-      if timedOut.isSet { return Status.unknown }
-      return status(fromOutput: String(decoding: data, as: UTF8.self))
-    }.value
+      process.terminationHandler = { _ in
+        // Give the last of its output a moment to arrive, then answer.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { conclude(false) }
+      }
+      do {
+        try process.run()
+      } catch {
+        conclude(true)
+        return
+      }
+      let running = process
+      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+        if running.isRunning { running.terminate() }
+        conclude(true)
+      }
+    }
   }
 }
 
-/// A flag one thread can raise and another read.
+/// Bytes one thread can add and another read.
+final class LockedBuffer: @unchecked Sendable {
+  private let lock = NSLock()
+  private var data = Data()
+  func append(_ chunk: Data) {
+    lock.lock()
+    data.append(chunk)
+    lock.unlock()
+  }
+  var text: String {
+    lock.lock()
+    defer { lock.unlock() }
+    return String(decoding: data, as: UTF8.self)
+  }
+}
+
+/// A flag that only one caller gets to raise.
 final class LockedFlag: @unchecked Sendable {
   private let lock = NSLock()
   private var value = false
-  func set() {
-    lock.lock()
-    value = true
-    lock.unlock()
-  }
-  var isSet: Bool {
+  /// Raises the flag and says whether this call was the one that raised it.
+  func setOnce() -> Bool {
     lock.lock()
     defer { lock.unlock() }
-    return value
+    if value { return false }
+    value = true
+    return true
   }
 }
 

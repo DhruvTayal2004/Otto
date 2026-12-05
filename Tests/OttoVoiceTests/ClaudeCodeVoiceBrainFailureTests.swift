@@ -89,7 +89,7 @@ struct ClaudeCodeVoiceBrainFailureTests {
   func checksSignInWithTheTool() async throws {
     let signedOut = try Self.fakeAssistant(#"echo '{"loggedIn": false}'; exit 1"#)
     #expect(await ClaudeCodeSignIn.check(executable: signedOut) == .signedOut)
-    let stuck = try Self.fakeAssistant("sleep 30")
+    let stuck = try Self.fakeAssistant("exec sleep 30")
     #expect(await ClaudeCodeSignIn.check(executable: stuck, timeout: 0.3) == .unknown)
   }
 
