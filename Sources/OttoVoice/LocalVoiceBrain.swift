@@ -154,6 +154,7 @@ final class LockedBuffer: @unchecked Sendable {
   func append(_ chunk: Data) {
     lock.lock()
     data.append(chunk)
+    if data.count > 8_000 { data = data.suffix(4_000) }
     lock.unlock()
   }
   var text: String {
@@ -197,10 +198,10 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   /// Gives up when the assistant says nothing at all after a request, so "thinking" can never
   /// run on forever. An expired or stuck sign-in makes it go quiet instead of failing.
   private var replyWatch: Task<Void, Never>?
-  private var errorTask: Task<Void, Never>?
   /// The last of what the assistant wrote to its error output. It goes to the log, never to
-  /// the screen.
-  private var errorTail = ""
+  /// the screen. It is collected without a waiting thread: a read that blocks one holds a
+  /// thread of the shared pool for as long as the assistant runs.
+  private let errorOutput = LockedBuffer()
 
   public init(configuration: LocalVoiceBrainConfiguration) {
     self.configuration = configuration
@@ -263,11 +264,14 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     }
     self.process = process
     input = stdin.fileHandleForWriting
-    let errorHandle = stderr.fileHandleForReading
-    errorTask = Task { [weak self] in
-      do {
-        for try await line in errorHandle.bytes.lines { await self?.noteError(line) }
-      } catch {}
+    let errorOutput = errorOutput
+    stderr.fileHandleForReading.readabilityHandler = { handle in
+      let chunk = handle.availableData
+      if chunk.isEmpty {
+        handle.readabilityHandler = nil
+      } else {
+        errorOutput.append(chunk)
+      }
     }
     let handle = stdout.fileHandleForReading
     readTask = Task { [weak self] in
@@ -322,14 +326,10 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     ])
   }
 
-  private func noteError(_ line: String) {
-    errorTail = String((errorTail + " " + line).suffix(400))
-  }
-
   /// Why the assistant failed, in words for the person: the sign-in message when its own output
   /// points at the sign-in, otherwise `fallback`. The raw output goes to the log only.
   private func failureMessage(fallback: String) -> String {
-    let tail = errorTail.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tail = String(errorOutput.text.suffix(400)).trimmingCharacters(in: .whitespacesAndNewlines)
     if !tail.isEmpty { brainLog.error("assistant error output: \(tail, privacy: .private)") }
     return ClaudeCodeSignIn.looksLikeSignInProblem(tail) ? ClaudeCodeSignIn.message : fallback
   }
@@ -367,8 +367,6 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   public func stop() async {
     replyWatch?.cancel()
     replyWatch = nil
-    errorTask?.cancel()
-    errorTask = nil
     readTask?.cancel()
     readTask = nil
     try? input?.close()
@@ -414,15 +412,8 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
 
   private func ended() async {
     guard process != nil else { return }
-    // Its error output closes with it; wait a moment so the reason is not missed.
-    if let errorTask {
-      await withTaskGroup(of: Void.self) { group in
-        group.addTask { await errorTask.value }
-        group.addTask { try? await Task.sleep(for: .seconds(1)) }
-        await group.next()
-        group.cancelAll()
-      }
-    }
+    // Its last words may still be on their way; wait a moment so the reason is not missed.
+    try? await Task.sleep(for: .milliseconds(250))
     guard process != nil else { return }
     replyWatch?.cancel()
     replyWatch = nil

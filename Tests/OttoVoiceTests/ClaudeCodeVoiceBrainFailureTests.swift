@@ -6,7 +6,9 @@ import Testing
 
 /// Failures of the Claude Code assistant behind local voice. A small shell script stands in for
 /// the real command-line tool, so none of this needs a sign-in or spends anything.
-@Suite("Claude Code voice assistant failures")
+/// One at a time: each running assistant keeps a reader waiting on its output, and several at once
+/// would hold every thread of the shared pool and starve the rest of the voice tests.
+@Suite("Claude Code voice assistant failures", .serialized)
 struct ClaudeCodeVoiceBrainFailureTests {
   private static func fakeAssistant(_ body: String) throws -> URL {
     let directory = FileManager.default.temporaryDirectory
