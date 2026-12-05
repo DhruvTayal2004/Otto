@@ -1,5 +1,6 @@
 import Foundation
 import OttoModels
+import OttoRuntime
 
 /// The tool (and model) a session hands implementation work to, after applying the project's
 /// setting to what is actually installed.
@@ -8,6 +9,8 @@ struct CodingHandoffRoute: Equatable, Sendable {
   var model: String?
   /// The tool the project asked for when it is not installed and `provider` stands in for it.
   var unavailableChoice: AgentProvider?
+  /// The route runs on the person's own local model, so it spends no paid tokens.
+  var isLocalModel = false
 }
 
 enum CodingHandoffRouting {
@@ -25,9 +28,12 @@ enum CodingHandoffRouting {
   }
 
   /// Nil when nothing should be handed off: the setting is off, the session is a terminal, or no
-  /// other suitable tool is installed.
+  /// other suitable tool is installed. `localModel` is the Otto harness model ID of a local
+  /// server the person set up (`local/<model>`); choosing automatically prefers it, because it
+  /// costs nothing to run.
   static func resolve(
-    _ setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>
+    _ setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>,
+    localModel: String? = nil
   ) -> CodingHandoffRoute? {
     guard let setting, session != .shell else { return nil }
     let usable = { (provider: AgentProvider) in
@@ -41,9 +47,20 @@ enum CodingHandoffRouting {
         return CodingHandoffRoute(provider: chosen, model: model?.isEmpty == false ? model : nil)
       }
       // The model belongs to the missing tool, so the stand-in runs on its own default.
-      return preferenceOrder.first(where: usable).map {
-        CodingHandoffRoute(provider: $0, unavailableChoice: chosen)
+      return automaticRoute(usable: usable, localModel: localModel).map {
+        var route = $0
+        route.unavailableChoice = chosen
+        return route
       }
+    }
+    return automaticRoute(usable: usable, localModel: localModel)
+  }
+
+  private static func automaticRoute(
+    usable: (AgentProvider) -> Bool, localModel: String?
+  ) -> CodingHandoffRoute? {
+    if let localModel, usable(.openAI) {
+      return CodingHandoffRoute(provider: .openAI, model: localModel, isLocalModel: true)
     }
     return preferenceOrder.first(where: usable).map { CodingHandoffRoute(provider: $0) }
   }
@@ -58,6 +75,9 @@ enum CodingHandoffRouting {
       route.unavailableChoice.map {
         " \($0.rawValue), the project's chosen coding tool, is not installed, so use \(name)."
       } ?? ""
+    let local =
+      route.isLocalModel
+      ? " That model runs on the person's own local server, so it spends no paid tokens." : ""
     return """
       Coding hand-off (project setting): keep planning, design decisions and review in this \
       session. Hand self-contained implementation work, such as writing code, tests or repetitive \
@@ -65,7 +85,7 @@ enum CodingHandoffRouting {
       and the acceptance criteria, wait with event.wait, then review its work with \
       agent.get_result before reporting. For several independent parts, use orchestration.create \
       with \(name) workers. Do small edits, answers and anything the user asked you to do \
-      yourself directly. If \(name) fails to start, say so and do the work here.\(standIn)
+      yourself directly. If \(name) fails to start, say so and do the work here.\(standIn)\(local)
       """
   }
 }
@@ -106,7 +126,11 @@ extension ApplicationServices {
     let installed = await providerInstallations.providers {
       Set(((try? await providerAvailability()) ?? []).filter(\.installed).map(\.provider))
     }
-    return CodingHandoffRouting.resolve(setting, session: session, installed: installed)
-      .map(CodingHandoffRouting.guidance(for:))
+    let localModel = LocalModelConfiguration.load().map {
+      OttoHarnessModelSelection.persistedID(provider: .local, modelID: $0.modelID)
+    }
+    return CodingHandoffRouting.resolve(
+      setting, session: session, installed: installed, localModel: localModel
+    ).map(CodingHandoffRouting.guidance(for:))
   }
 }

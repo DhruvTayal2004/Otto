@@ -50,6 +50,36 @@ struct CodingHandoffTests {
     #expect(route(.automatic, session: .codex, installed: [.codex]) == nil)
   }
 
+  @Test func automaticPrefersAFreeLocalModelWhenOneIsSetUp() {
+    let local = CodingHandoffRouting.resolve(
+      .automatic, session: .claudeCode, installed: [.claudeCode, .codex, .openAI],
+      localModel: "local/qwen3:8b")
+    #expect(
+      local == CodingHandoffRoute(provider: .openAI, model: "local/qwen3:8b", isLocalModel: true))
+    // Standing in for a missing tool also prefers the free local model.
+    #expect(
+      CodingHandoffRouting.resolve(
+        CodingHandoffSetting(provider: .antigravity), session: .claudeCode,
+        installed: [.codex, .openAI], localModel: "local/qwen3:8b")?.isLocalModel == true)
+    // A chosen, installed tool always wins over the local model.
+    #expect(
+      CodingHandoffRouting.resolve(
+        CodingHandoffSetting(provider: .codex), session: .claudeCode, installed: [.codex, .openAI],
+        localModel: "local/qwen3:8b")?.provider == .codex)
+    // Without Otto's harness available, or when the session is the harness, no local route.
+    #expect(
+      CodingHandoffRouting.resolve(
+        .automatic, session: .claudeCode, installed: [.codex], localModel: "local/qwen3:8b")?
+        .provider == .codex)
+    #expect(
+      CodingHandoffRouting.resolve(
+        .automatic, session: .openAI, installed: [.openAI, .codex], localModel: "local/qwen3:8b")?
+        .provider == .codex)
+    let text = CodingHandoffRouting.guidance(for: local!)
+    #expect(text.contains(#"provider "OpenAI API" and model "local/qwen3:8b""#))
+    #expect(text.contains("spends no paid tokens"))
+  }
+
   @Test func terminalsKimiAndAnUnsetSettingNeverTakeWork() {
     #expect(route(nil, session: .claudeCode, installed: [.codex]) == nil)
     #expect(route(.automatic, session: .shell, installed: [.codex]) == nil)

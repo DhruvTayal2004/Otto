@@ -1773,7 +1773,7 @@ struct ChatWorkspaceView: View {
     }
     Text(
       current?.provider == nil && current != nil
-        ? "Sessions plan and review here, and hand implementation to the best installed tool."
+        ? "Sessions plan and review here, and hand implementation to your local model if one is set up, otherwise to the best installed tool."
         : "Sessions plan and review here, and hand implementation to this tool. If it is not installed, the best installed tool stands in."
     )
     .font(.caption).foregroundStyle(.secondary)
