@@ -1881,6 +1881,9 @@ struct ChatWorkspaceView: View {
             Text("Agents in \(context.name) run on this account unless one is chosen per agent.")
               .font(.caption).foregroundStyle(.secondary)
             usageLimitPolicyControls(projectID: projectID)
+          }
+          // The hand-off needs no provider accounts, so it shows for every project.
+          if let projectID = context.projectID {
             codingProviderControls(projectID: projectID)
           }
           Button {
