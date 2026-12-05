@@ -188,53 +188,108 @@ struct AppsLibraryView: View {
       }
       .padding(.top, 8)
     } else {
-      LazyVStack(spacing: 6) {
-        ForEach(visible) { app in row(app) }
+      LazyVGrid(
+        columns: [GridItem(.adaptive(minimum: 112, maximum: 132), spacing: 8, alignment: .top)],
+        alignment: .leading, spacing: 18
+      ) {
+        ForEach(visible) { app in tile(app) }
       }
     }
   }
 
-  private func row(_ app: InstalledApp) -> some View {
+  /// One app as a launcher icon: the owner's picture (or a tile for what it does), its name, and a
+  /// dot for whether agents may run it. Clicking opens the details beside the grid.
+  private func tile(_ app: InstalledApp) -> some View {
     let active = app.id == selectedID
     let upgrade = library.replacements.contains { $0.installed == app.id }
     return Button {
       withAnimation(.easeOut(duration: 0.18)) { selectedID = active ? nil : app.id }
     } label: {
-      HStack(alignment: .top, spacing: 12) {
-        Image(systemName: symbol(app.metadata.capability))
-          .font(.system(size: 13)).foregroundStyle(palette.muted)
-          .frame(width: 18).padding(.top, 2)
-        VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 6) {
-            Text(app.name).font(.ottoDisplay(14).weight(.semibold))
-            Text(app.reference.fullName).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+      VStack(spacing: 8) {
+        icon(app.reference, capability: app.metadata.capability, size: 72)
+          .overlay(alignment: .bottomTrailing) { statusDot(app).offset(x: 4, y: 4) }
+          .overlay(alignment: .topTrailing) {
+            if upgrade {
+              Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 18)).foregroundStyle(palette.onSignal, palette.signal)
+                .offset(x: 6, y: -6)
+                .help("A more popular app of the same kind is trending")
+            }
           }
-          if !app.metadata.summary.isEmpty {
-            Text(app.metadata.summary).font(.ottoDisplay(12.5)).foregroundStyle(palette.muted)
-              .lineLimit(2).multilineTextAlignment(.leading)
-          }
-          HStack(spacing: 5) {
-            badge(app.reference.source.title)
-            badge(app.metadata.capability.title)
-            if upgrade { badge("Upgrade available") }
-          }
-        }
-        Spacer(minLength: 12)
-        statusLabel(app)
+          .scaleEffect(active ? 1.04 : 1)
+        Text(app.name).font(.ottoDisplay(12.5).weight(active ? .semibold : .medium))
+          .lineLimit(1).truncationMode(.tail)
+          .frame(maxWidth: 112)
+          // Names sit straight on the wallpaper, as in Launchpad, so they need a lift to read.
+          .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
+      .padding(.vertical, 10).padding(.horizontal, 4)
+      .frame(maxWidth: .infinity)
+      .background(
+        active ? palette.raised.opacity(0.9) : .clear,
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
+      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
     .buttonStyle(.plain)
-    .padding(.horizontal, 12).padding(.vertical, 10)
-    .background(
-      active ? palette.raised : palette.raised.opacity(0.8),
-      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .strokeBorder(palette.signal.opacity(active ? 0.6 : 0), lineWidth: 1))
-    .accessibilityIdentifier("apps.row.\(app.id)")
+    .help("\(app.reference.fullName) · \(status(app).0)")
+    .accessibilityLabel("\(app.name), \(status(app).0)")
+    .accessibilityIdentifier("apps.tile.\(app.id)")
+  }
+
+  /// GitHub apps show their owner's picture; Hugging Face apps, and any picture that fails to
+  /// load, show a tile for what the app does.
+  @ViewBuilder private func icon(_ reference: AppReference, capability: AppCapability, size: CGFloat)
+    -> some View
+  {
+    let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+    let fallback = capabilityTile(capability, size: size)
+    Group {
+      if reference.source == .github,
+        let url = URL(string: "https://github.com/\(reference.owner).png?size=\(Int(size * 2))")
+      {
+        AsyncImage(url: url) { phase in
+          if case .success(let image) = phase {
+            image.resizable().aspectRatio(contentMode: .fill)
+          } else {
+            fallback
+          }
+        }
+      } else {
+        fallback
+      }
+    }
+    .frame(width: size, height: size)
+    .clipShape(shape)
+    .overlay(shape.strokeBorder(palette.paper.opacity(0.08), lineWidth: 1))
+    .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+  }
+
+  private func capabilityTile(_ capability: AppCapability, size: CGFloat) -> some View {
+    let tint: Color =
+      switch capability {
+      case .imageGeneration: palette.signal
+      case .videoGeneration: palette.amber
+      case .voice: palette.cyan
+      case .tool: palette.raised
+      }
+    return ZStack {
+      LinearGradient(
+        colors: [tint, tint.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing)
+      Image(systemName: symbol(capability))
+        .font(.system(size: size * 0.4, weight: .semibold))
+        .foregroundStyle(capability == .tool ? palette.paper : palette.ink)
+    }
+  }
+
+  @ViewBuilder private func statusDot(_ app: InstalledApp) -> some View {
+    if app.status == .downloading || library.inProgress.contains(app.id) {
+      ProgressView().controlSize(.mini)
+        .padding(3).background(Circle().fill(palette.ink))
+    } else {
+      Circle().fill(status(app).1).frame(width: 12, height: 12)
+        .overlay(Circle().strokeBorder(palette.ink, lineWidth: 2))
+    }
   }
 
   private func statusLabel(_ app: InstalledApp) -> some View {
@@ -282,6 +337,7 @@ struct AppsLibraryView: View {
           Text(app.reference.webURL.absoluteString).font(.ottoDisplay(12))
         }
         facts(app)
+        statusLabel(app)
         if let message = app.statusMessage {
           Text(message).font(.ottoDisplay(12)).foregroundStyle(palette.red)
             .fixedSize(horizontal: false, vertical: true)
@@ -417,9 +473,7 @@ struct AppsLibraryView: View {
     let installed = library.isInstalled(candidate.reference)
     let busy = library.inProgress.contains(candidate.id)
     return HStack(alignment: .top, spacing: 12) {
-      Image(systemName: symbol(candidate.metadata.capability))
-        .font(.system(size: 13)).foregroundStyle(palette.muted)
-        .frame(width: 18).padding(.top, 2)
+      icon(candidate.reference, capability: candidate.metadata.capability, size: 40)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
           Text(candidate.metadata.displayName).font(.ottoDisplay(13.5).weight(.semibold))
