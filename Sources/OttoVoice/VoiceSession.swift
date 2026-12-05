@@ -21,6 +21,16 @@ public actor VoiceSession {
   private var eventTask: Task<Void, Never>?
   private var audioOutputTask: Task<Void, Never>?
   private var microphoneInputStarted = false
+  /// Counts connect and sleep. A microphone start that finishes under an older count belongs to
+  /// a session that has already ended and must not be treated as the current microphone.
+  private var sessionEpoch = 0
+  /// The one microphone start in flight. Connecting and turning the microphone on can both ask
+  /// for it while the first is still building the audio graph.
+  private var microphoneStartTask: Task<Void, any Error>?
+  private var lastInputFrameAt: Date?
+  private var microphoneWatchdog: Task<Void, Never>?
+  private var microphoneRestartAttempted = false
+  private let microphoneSilenceLimit: TimeInterval
   private var presentationEnabled = true
   private var delegationTasks: [String: Task<Void, Never>] = [:]
   private var current = VoiceSessionSnapshot()
@@ -59,8 +69,10 @@ public actor VoiceSession {
     audioTransport: (any VoiceAudioTransport)? = nil,
     taskPlanner: (any VoiceTaskPlanning)? = nil,
     notificationPolicy: CompletionNotificationPolicy = CompletionNotificationPolicy(),
-    permissionDefaultsSuiteName: String? = nil
+    permissionDefaultsSuiteName: String? = nil,
+    microphoneSilenceLimit: TimeInterval = 5
   ) {
+    self.microphoneSilenceLimit = microphoneSilenceLimit
     self.registry = registry
     self.context = context
     self.audioTransport = audioTransport
@@ -85,12 +97,17 @@ public actor VoiceSession {
     eventTask?.cancel()
     audioOutputTask?.cancel()
     noticeFlushTask?.cancel()
+    microphoneWatchdog?.cancel()
     for task in delegationTasks.values { task.cancel() }
   }
 
   public func connect(provider: any VoiceProvider, microphoneEnabled: Bool = true) async {
     eventTask?.cancel()
     cancelDelegations()
+    sessionEpoch += 1
+    microphoneInputStarted = false
+    microphoneRestartAttempted = false
+    stopMicrophoneWatchdog()
     self.provider = provider
     current.lastError = nil
     current.lastConfirmation = ""
@@ -136,6 +153,8 @@ public actor VoiceSession {
       audioOutputTask?.cancel()
       audioOutputTask = nil
       microphoneInputStarted = false
+      microphoneStartTask = nil
+      stopMicrophoneWatchdog()
       await audioTransport?.stop()
       await provider.disconnect()
       self.provider = nil
@@ -159,6 +178,10 @@ public actor VoiceSession {
     audioOutputTask?.cancel()
     audioOutputTask = nil
     microphoneInputStarted = false
+    sessionEpoch += 1
+    microphoneStartTask = nil
+    stopMicrophoneWatchdog()
+    voiceSessionLog.notice("microphone stopping: voice is going to sleep")
     cancelDelegations()
     noticeFlushTask?.cancel()
     noticeFlushTask = nil
@@ -991,17 +1014,112 @@ public actor VoiceSession {
 
   private func startMicrophoneInput(provider: any StreamingVoiceProvider) async throws {
     guard let audioTransport else { return }
-    await audioTransport.setInputEnabled(true)
-    await audioTransport.setSpeechActivityHandler { [weak self] in
-      Task { await self?.handleLocalSpeechActivity() }
+    if microphoneInputStarted { return }
+    // One start at a time. A second one, started while the first is still building the audio
+    // graph, is what could leave Otto with a microphone that hears nothing.
+    if let pending = microphoneStartTask {
+      try await pending.value
+      return
     }
-    await audioTransport.setInputMetricsHandler { [weak self] metrics in
-      Task { await self?.handleInputMetrics(metrics) }
+    let epoch = sessionEpoch
+    voiceSessionLog.notice("microphone start requested (session \(epoch, privacy: .public))")
+    let task = Task<Void, any Error> {
+      await audioTransport.setInputEnabled(true)
+      await audioTransport.setSpeechActivityHandler { [weak self] in
+        Task { await self?.handleLocalSpeechActivity() }
+      }
+      await audioTransport.setInputMetricsHandler { [weak self] metrics in
+        Task { await self?.handleInputMetrics(metrics) }
+      }
+      try await audioTransport.startInput { data in
+        Task { try? await provider.sendAudio(data) }
+      }
     }
-    try await audioTransport.startInput { data in
-      Task { try? await provider.sendAudio(data) }
+    microphoneStartTask = task
+    do {
+      try await task.value
+    } catch {
+      if microphoneStartTask == task { microphoneStartTask = nil }
+      voiceSessionLog.error(
+        "microphone start failed (session \(epoch, privacy: .public)): \(VoiceFailureText.technicalDetail(for: error), privacy: .public)"
+      )
+      throw error
+    }
+    if microphoneStartTask == task { microphoneStartTask = nil }
+    guard epoch == sessionEpoch else {
+      // Voice was switched off while the microphone was starting. If nothing has taken over
+      // since, the late start must not be left running.
+      voiceSessionLog.notice(
+        "microphone start finished after voice was switched off (session \(epoch, privacy: .public))"
+      )
+      if self.provider == nil { await audioTransport.stop() }
+      return
     }
     microphoneInputStarted = true
+    voiceSessionLog.notice("microphone started (session \(epoch, privacy: .public))")
+    if microphoneWatchdog == nil { startMicrophoneWatchdog(provider: provider, epoch: epoch) }
+  }
+
+  private func stopMicrophoneWatchdog() {
+    microphoneWatchdog?.cancel()
+    microphoneWatchdog = nil
+    lastInputFrameAt = nil
+  }
+
+  /// A microphone that stops delivering sound while voice is on gets one restart; if it is still
+  /// silent, the person is told in plain words instead of being left talking to nothing.
+  private func startMicrophoneWatchdog(provider: any StreamingVoiceProvider, epoch: Int) {
+    lastInputFrameAt = Date()
+    let pause = max(microphoneSilenceLimit / 5, 0.05)
+    microphoneWatchdog = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(pause))
+        guard !Task.isCancelled, let self else { return }
+        if await self.microphoneWatchdogShouldStop(provider: provider, epoch: epoch) { return }
+      }
+    }
+  }
+
+  /// Returns true when the watchdog has nothing more to do for this session.
+  private func microphoneWatchdogShouldStop(
+    provider: any StreamingVoiceProvider, epoch: Int
+  ) async -> Bool {
+    guard epoch == sessionEpoch, microphoneInputStarted else { return true }
+    guard let lastInputFrameAt,
+      Date().timeIntervalSince(lastInputFrameAt) >= microphoneSilenceLimit
+    else { return false }
+    if !microphoneRestartAttempted {
+      microphoneRestartAttempted = true
+      voiceSessionLog.error("microphone went quiet; restarting it once")
+      appendTrace(
+        kind: .error,
+        title: "Microphone went quiet",
+        detail: "No sound arrived for a few seconds, so Otto restarted the microphone.",
+        succeeded: false
+      )
+      microphoneInputStarted = false
+      microphoneStartTask = nil
+      await audioTransport?.stop()
+      self.lastInputFrameAt = Date()
+      do {
+        try await startMicrophoneInput(provider: provider)
+        return false
+      } catch {
+        reportMicrophoneDead(detail: VoiceFailureText.technicalDetail(for: error))
+        return true
+      }
+    }
+    reportMicrophoneDead(detail: "No sound arrived after one restart.")
+    return true
+  }
+
+  private func reportMicrophoneDead(detail: String) {
+    voiceSessionLog.error("microphone is not delivering sound: \(detail, privacy: .public)")
+    current.lastError =
+      "Otto cannot hear the microphone. Check that it is connected and allowed in System Settings, then switch voice off and on."
+    appendTrace(
+      kind: .error, title: "Microphone is not delivering sound", detail: detail, succeeded: false)
+    transition(to: .error)
   }
 
   private func startAudioOutput(provider: any StreamingVoiceProvider) {
@@ -1038,6 +1156,7 @@ public actor VoiceSession {
   }
 
   private func handleInputMetrics(_ metrics: VoiceAudioInputMetrics) {
+    lastInputFrameAt = Date()
     current.inputDiagnostic = LocalSpeechInputDiagnostic(
       inputName: metrics.inputName,
       sampleRate: metrics.sampleRate,

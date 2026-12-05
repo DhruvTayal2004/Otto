@@ -1048,6 +1048,95 @@ struct VoiceSessionTests {
     await session.sleep()
   }
 
+  @Test("Turning the microphone on while it is still starting does not start a second one")
+  func microphoneStartIsSingleFlight() async throws {
+    let provider = AudioVoiceProviderProbe()
+    let audio = CountingAudioTransportProbe(holdStartup: true)
+    let session = VoiceSession(
+      registry: ToolRegistry(),
+      context: ToolContext(actorID: "voice", scopes: []),
+      audioTransport: audio
+    )
+
+    let connectTask = Task { await session.connect(provider: provider) }
+    try await waitUntil { await audio.startCount == 1 }
+    let enableTask = Task { await session.setMicrophoneEnabled(true) }
+    try await Task.sleep(for: .milliseconds(100))
+    await audio.releaseStartup()
+    await connectTask.value
+    await enableTask.value
+
+    #expect(await audio.startCount == 1)
+    await session.sleep()
+  }
+
+  @Test("A microphone that finishes starting after voice went to sleep is shut down again")
+  func lateMicrophoneStartIsStopped() async throws {
+    let provider = AudioVoiceProviderProbe()
+    let audio = CountingAudioTransportProbe(holdStartup: true)
+    let session = VoiceSession(
+      registry: ToolRegistry(),
+      context: ToolContext(actorID: "voice", scopes: []),
+      audioTransport: audio
+    )
+
+    let connectTask = Task { await session.connect(provider: provider) }
+    try await waitUntil { await audio.startCount == 1 }
+    await session.sleep()
+    #expect(await audio.stopCount == 1)
+    await audio.releaseStartup()
+    await connectTask.value
+
+    try await waitUntil("the late microphone start to be stopped") { await audio.stopCount == 2 }
+  }
+
+  @Test("A microphone that goes quiet is restarted once, then reported in plain words")
+  func quietMicrophoneIsRestartedThenReported() async throws {
+    let provider = AudioVoiceProviderProbe()
+    let audio = CountingAudioTransportProbe(holdStartup: false)
+    let session = VoiceSession(
+      registry: ToolRegistry(),
+      context: ToolContext(actorID: "voice", scopes: []),
+      audioTransport: audio,
+      microphoneSilenceLimit: 0.3
+    )
+
+    await session.connect(provider: provider)
+    try await waitUntil("one restart of the microphone") { await audio.startCount == 2 }
+    try await waitUntil("a plain-words microphone notice") {
+      await session.snapshot().lastError != nil
+    }
+
+    #expect(await audio.startCount == 2)
+    #expect(await session.snapshot().state == .error)
+    #expect(await session.snapshot().lastError?.contains("cannot hear the microphone") == true)
+    await session.sleep()
+  }
+
+  @Test("A microphone that keeps delivering sound is never restarted")
+  func healthyMicrophoneIsLeftAlone() async throws {
+    let provider = AudioVoiceProviderProbe()
+    let audio = CountingAudioTransportProbe(holdStartup: false)
+    let session = VoiceSession(
+      registry: ToolRegistry(),
+      context: ToolContext(actorID: "voice", scopes: []),
+      audioTransport: audio,
+      microphoneSilenceLimit: 0.3
+    )
+
+    await session.connect(provider: provider)
+    try await waitUntil { await audio.startCount == 1 }
+    for _ in 0..<14 {
+      await audio.reportMetrics(
+        VoiceAudioInputMetrics(inputFrames: 512, outputBytes: 512, rootMeanSquare: 0.01))
+      try await Task.sleep(for: .milliseconds(50))
+    }
+
+    #expect(await audio.startCount == 1)
+    #expect(await session.snapshot().lastError == nil)
+    await session.sleep()
+  }
+
   @Test("A successful reconnect clears stale voice errors and confirmations")
   func reconnectClearsStaleState() async throws {
     let session = VoiceSession(
@@ -1581,6 +1670,38 @@ private actor AudioTransportProbe: VoiceAudioTransport {
   func reportMetrics(_ metrics: VoiceAudioInputMetrics) { metricsHandler?(metrics) }
   func play(_ data: Data) { played.append(data) }
   func stopPlayback() { playbackStopCount += 1 }
+  func stop() { stopCount += 1 }
+}
+
+private actor CountingAudioTransportProbe: VoiceAudioTransport {
+  private let holdStartup: Bool
+  private var metricsHandler: (@Sendable (VoiceAudioInputMetrics) -> Void)?
+  private var startupContinuation: CheckedContinuation<Void, Never>?
+  private var released = false
+  private(set) var startCount = 0
+  private(set) var stopCount = 0
+
+  init(holdStartup: Bool) { self.holdStartup = holdStartup }
+
+  func setInputMetricsHandler(_ handler: (@Sendable (VoiceAudioInputMetrics) -> Void)?) {
+    metricsHandler = handler
+  }
+
+  func startInput(_ handler: @escaping @Sendable (Data) -> Void) async throws {
+    startCount += 1
+    guard holdStartup, !released else { return }
+    await withCheckedContinuation { startupContinuation = $0 }
+  }
+
+  func releaseStartup() {
+    released = true
+    startupContinuation?.resume()
+    startupContinuation = nil
+  }
+
+  func reportMetrics(_ metrics: VoiceAudioInputMetrics) { metricsHandler?(metrics) }
+  func play(_ data: Data) {}
+  func stopPlayback() {}
   func stop() { stopCount += 1 }
 }
 

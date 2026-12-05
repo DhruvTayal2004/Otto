@@ -153,6 +153,9 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
   private var inputMetricsHandler: (@Sendable (VoiceAudioInputMetrics) -> Void)?
   private var sinkNode: AVAudioSinkNode?
   private var tapInstalled = false
+  /// Bumped by every `stop()`. A microphone setup that was queued before a stop compares it and
+  /// stands down, so a late setup can never build a graph the stop already cleared.
+  private var inputGeneration: UInt64 = 0
   private var voiceProcessingActive = false
   private var loudInputBufferCount = 0
   private var interruptionReported = false
@@ -252,19 +255,25 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
   public func startInput(_ handler: @escaping @Sendable (Data) -> Void) async throws {
     guard await authorizer.requestAccess() else { throw VoiceAudioError.microphoneDenied }
 
-    let needsSetup = lock.withLock {
+    let (needsSetup, generation) = lock.withLock { () -> (Bool, UInt64) in
       inputHandler = handler
-      guard !tapInstalled else { return false }
+      guard !tapInstalled else { return (false, inputGeneration) }
       // Reserve setup so a concurrent caller cannot install a second tap.
       tapInstalled = true
-      return true
+      return (true, inputGeneration)
     }
     guard needsSetup else { return }
 
     do {
-      try await performAudioOperation { [self] in
+      _ = try await performAudioOperation { [self] () throws -> Bool in
+        // Voice switched off and on quickly can queue `stop()` ahead of this setup. Building the
+        // graph after it would start a microphone whose handler the stop already removed, so
+        // every sound would be dropped, and the cleared "tap installed" flag would let the next
+        // start build a second graph on top of it.
+        guard self.lock.withLock({ self.inputGeneration }) == generation else { return false }
         try self.preparePlaybackGraph()
         try self.installInputGraph()
+        return true
       }
     } catch {
       await performAudioOperation {
@@ -452,6 +461,7 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
   }
 
   public func stop() async {
+    lock.withLock { inputGeneration &+= 1 }
     await performAudioOperation {
       self.stopPlayerIfAttached()
       try? ObjectiveCExceptions.catching { self.engine.stop() }
