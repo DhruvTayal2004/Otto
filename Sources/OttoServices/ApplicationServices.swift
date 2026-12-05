@@ -921,7 +921,8 @@ public final class ApplicationServices: ObservableObject {
       let handover = await self.takeAccountHandover(nodeID: nodeID)
       let work = await self.workBindingContext(nodeID: nodeID)
       let nextTurn = await self.takeNextTurnContext(nodeID: nodeID)
-      return [handover, work, nextTurn, memory, conversation].compactMap { $0 }
+      let coding = await self.codingHandoffContext(nodeID: nodeID)
+      return [handover, work, coding, nextTurn, memory, conversation].compactMap { $0 }
         .joined(separator: "\n\n")
     }
     await supervisor.setMemoryBootstrapProvider { [weak self] nodeID, permissionMode in

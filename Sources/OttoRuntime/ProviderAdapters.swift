@@ -344,7 +344,8 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     command is waiting on them: say so, then wait again.
 
     You can coordinate other Otto agents when the user asks you to delegate or chain \
-    work: agent.spawn creates a new agent (choose the provider the user named), \
+    work: agent.spawn creates a new agent (choose the provider the user named, or the coding \
+    tool Otto's turn context names), \
     agent.send_prompt hands work or results to an existing agent by its node ID, and \
     agent.get_result reads what it produced. To wait for another agent, call event.wait with \
     the target nodeID and types ["agent.run_completed", "agent.run_failed"] — never poll \

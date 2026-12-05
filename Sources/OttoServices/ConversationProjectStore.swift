@@ -142,6 +142,16 @@ public final class ConversationProjectStore: ObservableObject {
     try persist(next)
   }
 
+  /// The tool this project's sessions hand implementation work to; nil keeps it in the session.
+  public func setCodingProvider(projectID: UUID, provider: AgentProvider?) throws {
+    guard let index = state.projects.firstIndex(where: { $0.id == projectID }) else {
+      throw ProjectError.unknownProject
+    }
+    var next = state
+    next.projects[index].codingProvider = provider
+    try persist(next)
+  }
+
   /// The folder a new `provider` session in `projectID` starts in: the project's first source
   /// folder that still exists. Starting there lets the repository's own agent setup apply
   /// (CLAUDE.md and .claude/ for Claude Code, AGENTS.md for Codex). Nil keeps the workspace,

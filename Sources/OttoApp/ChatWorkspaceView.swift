@@ -91,6 +91,8 @@ struct ChatWorkspaceView: View {
   @State private var newSessionProjectID: UUID?
   @State private var initializedSessionProject = false
   @State private var projectContextError: String?
+  /// Installed coding tools a project can hand implementation work to, loaded with that control.
+  @State private var installedCodingProviders: [AgentProvider] = []
 
   private var selectedProfileID: UUID? {
     get { navigation.selectedProfileID }
@@ -1704,6 +1706,41 @@ struct ChatWorkspaceView: View {
     }
   }
 
+  /// Which tool a project's sessions hand implementation work to. Off by default: sessions keep
+  /// doing all the work themselves unless the user picks a tool here.
+  @ViewBuilder private func codingProviderControls(projectID: UUID) -> some View {
+    let current = services.conversationProjects.projects.first { $0.id == projectID }?
+      .codingProvider
+    Picker(
+      "Hand coding to",
+      selection: Binding<AgentProvider?>(
+        get: { current },
+        set: { next in
+          do {
+            try services.conversationProjects.setCodingProvider(
+              projectID: projectID, provider: next)
+          } catch {
+            projectContextError = error.localizedDescription
+          }
+        })
+    ) {
+      Text("Keep in session").tag(AgentProvider?.none)
+      ForEach(
+        SessionLaunchProviderCatalog.providers.filter {
+          installedCodingProviders.contains($0) || $0 == current
+        }, id: \.self
+      ) { provider in
+        Text(SessionLaunchProviderCatalog.title(for: provider)).tag(Optional(provider))
+      }
+    }
+    .task {
+      installedCodingProviders =
+        ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
+    }
+    Text("Sessions plan and review here, and hand implementation work to this tool.")
+      .font(.caption).foregroundStyle(.secondary)
+  }
+
   /// What a project does when an agent's account hits its usage limit. Switching needs an
   /// explicit fallback account so project work never moves accounts by surprise.
   @ViewBuilder private func usageLimitPolicyControls(projectID: UUID) -> some View {
@@ -1806,6 +1843,7 @@ struct ChatWorkspaceView: View {
             Text("Agents in \(context.name) run on this account unless one is chosen per agent.")
               .font(.caption).foregroundStyle(.secondary)
             usageLimitPolicyControls(projectID: projectID)
+            codingProviderControls(projectID: projectID)
           }
           Button {
             projectCreationChannelID = channelID
