@@ -88,6 +88,10 @@ public struct OrchestrationReadTool: OttoTool {
   }
 }
 
+/// Places assignments that name no provider onto tools, for example by cost, ability and load.
+public typealias OrchestrationWorkerPlanner =
+  @Sendable (ToolContext, [OrchestrationAssignment]) async -> [OrchestrationAssignment]
+
 public struct OrchestrationCreateTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "orchestration.create",
@@ -125,12 +129,15 @@ public struct OrchestrationCreateTool: OttoTool {
   )
   private let store: OrchestrationRunStore
   private let projectContext: (@Sendable (ToolContext) async -> ConversationProjectContext?)?
+  private let planner: OrchestrationWorkerPlanner?
   public init(
     store: OrchestrationRunStore,
-    projectContext: (@Sendable (ToolContext) async -> ConversationProjectContext?)? = nil
+    projectContext: (@Sendable (ToolContext) async -> ConversationProjectContext?)? = nil,
+    planner: OrchestrationWorkerPlanner? = nil
   ) {
     self.store = store
     self.projectContext = projectContext
+    self.planner = planner
   }
   /// Reviewers judge the integrated result, so they stay on the two providers whose sessions
   /// Otto can harvest and review against.
@@ -155,11 +162,13 @@ public struct OrchestrationCreateTool: OttoTool {
   public func call(_ input: OrchestrationCreateInput, context: ToolContext) async throws
     -> OrchestrationRun
   {
+    // Assignments that leave the provider empty are placed on installed tools first.
+    let assignments = await planner?(context, input.assignments) ?? input.assignments
     guard Self.reviewerProviders.contains(input.reviewerProvider) else {
       throw ToolRegistryError.invalidInput(
         "Otto orchestration supports Claude Code and Codex reviewers")
     }
-    for assignment in input.assignments {
+    for assignment in assignments {
       guard let provider = assignment.provider else { continue }
       if let reason = Self.workerRejection(provider) {
         throw ToolRegistryError.invalidInput(reason)
@@ -175,7 +184,7 @@ public struct OrchestrationCreateTool: OttoTool {
         objective: input.objective,
         projectContext: await projectContext?(context),
         acceptanceCriteria: input.acceptanceCriteria,
-        assignments: input.assignments,
+        assignments: assignments,
         reviewer: .simplicityAware(provider: input.reviewerProvider),
         maximumRounds: input.maximumRounds,
         deadline: input.deadline,

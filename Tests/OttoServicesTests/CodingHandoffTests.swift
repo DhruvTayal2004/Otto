@@ -232,7 +232,7 @@ struct CodingHandoffTests {
       for: CodingHandoffRoute(provider: .openCode, model: "qwen3-coder"))
     #expect(text.contains("keep planning, design decisions and review in this session"))
     #expect(text.contains(#"agent.spawn using provider "OpenCode" and model "qwen3-coder""#))
-    #expect(text.contains("orchestration.create with OpenCode workers"))
+    #expect(text.contains("leave each assignment's provider empty"))
     #expect(!text.contains("not installed"))
     let standIn = CodingHandoffRouting.guidance(
       for: CodingHandoffRoute(provider: .codex, unavailableChoice: .antigravity))

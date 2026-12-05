@@ -682,6 +682,10 @@ public final class ApplicationServices: ObservableObject {
           guard let node = context.sourceNodeID else { return nil }
           return await self?.resolvedProjectContext(nodeID: node)
         },
+        orchestrationPlanner: { [weak self] context, assignments in
+          await self?.balanceAssignments(assignments, requestedBy: context.sourceNodeID)
+            ?? assignments
+        },
         projectDocumentPath: { [weak self] path, context, creating in
           guard let self else { throw ToolRegistryError.invalidInput("Otto unavailable") }
           return try await self.scopedDocumentPath(path, context: context, creating: creating)

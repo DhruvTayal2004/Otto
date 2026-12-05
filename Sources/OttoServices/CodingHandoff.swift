@@ -217,9 +217,10 @@ enum CodingHandoffRouting {
       edits across files, to \(name): start it with agent.spawn using \(spawnArguments(route)), \
       give it the plan and the acceptance criteria, wait with event.wait, then review its work \
       with agent.get_result before reporting. For several independent parts, use \
-      orchestration.create with \(name) workers. Do small edits, answers and anything the user \
-      asked you to do yourself directly. If \(name) fails to start, say so and do the work \
-      here.\(standIn)\(costNote(route))\(fallbackNote(routes))
+      orchestration.create and leave each assignment's provider empty: Otto spreads them across \
+      the installed tools by cost, ability and current load. Do small edits, answers and anything \
+      the user asked you to do yourself directly. If \(name) fails to start, say so and do the \
+      work here.\(standIn)\(costNote(route))\(fallbackNote(routes))
       """
   }
 
