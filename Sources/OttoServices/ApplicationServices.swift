@@ -299,6 +299,8 @@ public final class ApplicationServices: ObservableObject {
   public let homeCards: HomeCardsStore
   /// Otto's shared skills plus the skills each harness already has on this Mac.
   public let skills = SkillLibraryStore()
+  /// GitHub and Hugging Face repositories added as apps, each in its own folder in this space.
+  public let appLibrary: AppLibraryStore
   /// Drafts waiting on Home for the person to approve, comment on or reject.
   public let homeReviews: HomeReviewStore
   /// Work handed to bots as tickets, with the story of how each one went.
@@ -472,6 +474,7 @@ public final class ApplicationServices: ObservableObject {
     secrets: any SecretStore = makeDefaultSecretStore(),
     providerAccounts: ProviderAccountStore? = nil,
     appConnections: AppConnectionsStore? = nil,
+    appLibrary: AppLibraryStore? = nil,
     workspacePath: String = FileManager.default.currentDirectoryPath,
     /// Nil keeps the app-wide "About me" used before profiles existed.
     personalMemoryPath: String? = nil,
@@ -511,6 +514,7 @@ public final class ApplicationServices: ObservableObject {
     self.botNotes = BotNotesStore(workspacePath: workspacePath)
     self.botConnections = BotConnectionsStore(workspacePath: workspacePath)
     self.appConnections = appConnections ?? AppConnectionsStore(workspacePath: workspacePath)
+    self.appLibrary = appLibrary ?? AppLibraryStore(workspacePath: workspacePath)
     self.botWorkingSets = BotWorkingSetStore(workspacePath: workspacePath)
     self.botMessageDeliveries = BotMessageDeliveryStore(workspacePath: workspacePath)
     self.conversationProjects = ConversationProjectStore(
@@ -728,6 +732,7 @@ public final class ApplicationServices: ObservableObject {
         })
       try await registerBotTools()
       try await registerSkillTools()
+      try await registerAppsTools()
       try await registerWebsiteAccountTools()
       try await registerAppConnectionTools()
       try await registerCalendarTools()
@@ -946,9 +951,10 @@ public final class ApplicationServices: ObservableObject {
       }
       let skills = await self?.skillPromptLines(forNode: nodeID) ?? []
       let ecosystem = await self?.connectedEcosystemLines() ?? []
+      let apps = await self?.appPromptLines() ?? []
       let bootstrap = await builder.build(
         personal: personal, operating: operating, permissionSummary: summary,
-        peerAgents: peers, skills: skills, connectedEcosystem: ecosystem)
+        peerAgents: peers, skills: skills, connectedEcosystem: ecosystem, apps: apps)
       let profile = await MainActor.run { () -> (UUID, Int, String)? in
         guard
           let definition = store.snapshot.canvases.lazy

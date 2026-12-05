@@ -387,6 +387,11 @@ struct WorkspaceView: View {
         symbol: "sparkles", keywords: "skills library instructions claude codex hermes",
         perform: { openChatDestination(.skills) }),
       PaletteQuickAction(
+        id: "go.apps", title: "Apps", subtitle: "GitHub and Hugging Face apps you added",
+        symbol: "square.grid.2x2",
+        keywords: "apps library github hugging face repos models image video generation",
+        perform: { openChatDestination(.apps) }),
+      PaletteQuickAction(
         id: "go.browser", title: "Browser", subtitle: "Your browser tabs",
         symbol: "globe", keywords: "browser tabs web website internet",
         perform: { openChatDestination(.browser) }),
@@ -466,7 +471,7 @@ struct WorkspaceView: View {
     let destinations: [String: ChatSurfaceDestination] = [
       "chat": .conversation, "documents": .documents, "dashboards": .dashboards,
       "browser": .browser, "activity": .activity, "automations": .routines, "skills": .skills,
-      "files": .files,
+      "apps": .apps, "files": .files,
     ]
     guard let destination = destinations[request.place] else { return }
     if let path = request.documentPath {

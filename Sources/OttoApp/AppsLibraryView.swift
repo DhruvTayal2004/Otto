@@ -1,0 +1,558 @@
+import AppKit
+import OttoServices
+import SwiftUI
+
+/// The Apps place: open-source GitHub and Hugging Face repositories added to Otto, and an explorer
+/// for trending ones. Adding downloads a repository into its own folder; nothing from it runs
+/// until the person approves it here (or in chat, when an agent asks).
+struct AppsLibraryView: View {
+  @ObservedObject var library: AppLibraryStore
+  @Environment(\.ottoPalette) private var palette
+  @State private var mode: Mode = .library
+  @State private var capability: AppCapability?
+  @State private var shelf: AppExploreCategory = .trending
+  @State private var link = ""
+  @State private var selectedID: String?
+  @State private var error: String?
+  @State private var exploring = false
+  @State private var approving: InstalledApp?
+  @State private var removing: InstalledApp?
+  @State private var swapping: AppReplacement?
+
+  enum Mode: String, CaseIterable, Identifiable {
+    case library = "Library"
+    case explore = "Explore"
+    var id: String { rawValue }
+  }
+
+  private var visible: [InstalledApp] {
+    library.apps.filter { capability == nil || $0.metadata.capability == capability }
+  }
+
+  private var selected: InstalledApp? { selectedID.flatMap(library.app(id:)) }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          header
+          addField
+          if let error {
+            Text(error).font(.ottoDisplay(12)).foregroundStyle(palette.red)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          switch mode {
+          case .library: libraryList
+          case .explore: explorer
+          }
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 28)
+        .frame(maxWidth: 1000, alignment: .leading)
+        .frame(maxWidth: .infinity)
+      }
+      .scrollIndicators(.hidden)
+      if let selected, mode == .library {
+        detail(selected).frame(width: 420)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+    }
+    .foregroundStyle(palette.paper)
+    .confirmationDialog(
+      "Let agents run \(approving?.name ?? "this app")?", isPresented: present($approving),
+      titleVisibility: .visible
+    ) {
+      Button("Allow agents to run it") {
+        if let app = approving { attempt { try library.setRunApproved(true, for: app.id) } }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(
+        "This is third-party code from \(approving?.reference.fullName ?? "the internet"). Agents will be able to install its dependencies and run it on this Mac with your permissions. Only allow apps you trust."
+      )
+    }
+    .confirmationDialog(
+      "Remove \(removing?.name ?? "this app")?", isPresented: present($removing),
+      titleVisibility: .visible
+    ) {
+      Button("Remove and delete its folder", role: .destructive) {
+        if let app = removing {
+          attempt { try library.remove(app.id) }
+          if selectedID == app.id { selectedID = nil }
+        }
+      }
+      Button("Cancel", role: .cancel) {}
+    }
+    .confirmationDialog(
+      "Swap in \(swapping?.candidate.metadata.displayName ?? "the suggestion")?",
+      isPresented: present($swapping), titleVisibility: .visible
+    ) {
+      Button("Download it, then remove the old app") {
+        if let replacement = swapping { perform { _ = try await library.swap(replacement) } }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("The old app stays until the new one has downloaded. The new one starts unapproved.")
+    }
+  }
+
+  // MARK: Header and adding
+
+  private var header: some View {
+    HStack(alignment: .firstTextBaseline) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Apps").font(.ottoDisplay(26).weight(.semibold))
+        Text(
+          "Open-source tools and models from GitHub and Hugging Face. Each downloads into its own folder, and nothing runs until you approve it."
+        )
+        .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
+      }
+      Spacer()
+      HStack(spacing: 4) {
+        ForEach(Mode.allCases) { item in
+          chipButton(item.rawValue, active: mode == item) {
+            mode = item
+            if item == .explore, library.explored[shelf] == nil { load(shelf) }
+          }
+          .accessibilityIdentifier("apps.mode.\(item.rawValue.lowercased())")
+        }
+      }
+    }
+  }
+
+  private var addField: some View {
+    HStack(spacing: 8) {
+      HStack(spacing: 8) {
+        Image(systemName: "link").font(.system(size: 11)).foregroundStyle(palette.muted)
+        TextField("Paste a GitHub or Hugging Face link", text: $link)
+          .textFieldStyle(.plain).font(.ottoDisplay(13))
+          .onSubmit(addLink)
+          .accessibilityIdentifier("apps.link")
+      }
+      .padding(.horizontal, 10).padding(.vertical, 7)
+      .background(
+        palette.raised.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+      Button(action: addLink) {
+        Label("Add app", systemImage: "plus")
+          .font(.ottoDisplay(12.5).weight(.semibold))
+          .padding(.horizontal, 12).padding(.vertical, 6)
+      }
+      .buttonStyle(.ottoPrimary(cornerRadius: 8))
+      .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+      .accessibilityIdentifier("apps.add")
+    }
+    .frame(maxWidth: 620)
+  }
+
+  private func addLink() {
+    let text = link
+    guard AppReference.parse(text) != nil else {
+      error = AppLibraryStore.AppError.unrecognizedLink.localizedDescription
+      return
+    }
+    link = ""
+    mode = .library
+    perform { _ = try await library.add(link: text) }
+  }
+
+  // MARK: Library
+
+  @ViewBuilder private var libraryList: some View {
+    ScrollView(.horizontal) {
+      HStack(spacing: 6) {
+        chipButton("All", count: library.apps.count, active: capability == nil) {
+          capability = nil
+        }
+        ForEach(AppCapability.allCases) { item in
+          chipButton(
+            item.title, count: library.apps.filter { $0.metadata.capability == item }.count,
+            active: capability == item
+          ) { capability = item }
+        }
+      }
+    }
+    .scrollIndicators(.hidden)
+    if visible.isEmpty {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(library.apps.isEmpty ? "No apps yet." : "No apps of this kind yet.")
+          .font(.ottoDisplay(14).weight(.semibold))
+        Text(
+          "Paste a repository link above, or open Explore to browse trending image, video and other open-source tools."
+        )
+        .font(.ottoDisplay(12.5)).foregroundStyle(palette.muted)
+      }
+      .padding(.top, 8)
+    } else {
+      LazyVStack(spacing: 6) {
+        ForEach(visible) { app in row(app) }
+      }
+    }
+  }
+
+  private func row(_ app: InstalledApp) -> some View {
+    let active = app.id == selectedID
+    let upgrade = library.replacements.contains { $0.installed == app.id }
+    return Button {
+      withAnimation(.easeOut(duration: 0.18)) { selectedID = active ? nil : app.id }
+    } label: {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: symbol(app.metadata.capability))
+          .font(.system(size: 13)).foregroundStyle(palette.muted)
+          .frame(width: 18).padding(.top, 2)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            Text(app.name).font(.ottoDisplay(14).weight(.semibold))
+            Text(app.reference.fullName).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+          }
+          if !app.metadata.summary.isEmpty {
+            Text(app.metadata.summary).font(.ottoDisplay(12.5)).foregroundStyle(palette.muted)
+              .lineLimit(2).multilineTextAlignment(.leading)
+          }
+          HStack(spacing: 5) {
+            badge(app.reference.source.title)
+            badge(app.metadata.capability.title)
+            if upgrade { badge("Upgrade available") }
+          }
+        }
+        Spacer(minLength: 12)
+        statusLabel(app)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 12).padding(.vertical, 10)
+    .background(
+      active ? palette.raised : palette.raised.opacity(0.8),
+      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .strokeBorder(palette.signal.opacity(active ? 0.6 : 0), lineWidth: 1))
+    .accessibilityIdentifier("apps.row.\(app.id)")
+  }
+
+  private func statusLabel(_ app: InstalledApp) -> some View {
+    let (text, color) = status(app)
+    return HStack(spacing: 6) {
+      if app.status == .downloading || library.inProgress.contains(app.id) {
+        ProgressView().controlSize(.mini)
+      } else {
+        Circle().fill(color).frame(width: 8, height: 8)
+      }
+      Text(text).font(.ottoDisplay(11.5).weight(.medium))
+    }
+    .fixedSize()
+  }
+
+  private func status(_ app: InstalledApp) -> (String, Color) {
+    switch app.status {
+    case .downloading: ("Downloading", palette.muted)
+    case .failed: ("Download failed", palette.red)
+    case .ready: app.runApproved ? ("Approved to run", palette.cyan) : ("Not approved", palette.amber)
+    }
+  }
+
+  // MARK: Detail
+
+  private func detail(_ app: InstalledApp) -> some View {
+    let folder = library.folder(of: app)
+    let replacement = library.replacements.first { $0.installed == app.id }
+    return ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .firstTextBaseline) {
+          Text(app.name).font(.ottoDisplay(18).weight(.semibold))
+          Spacer()
+          Button {
+            withAnimation(.easeOut(duration: 0.18)) { selectedID = nil }
+          } label: {
+            Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+          }
+          .buttonStyle(.plain).foregroundStyle(palette.muted)
+        }
+        if !app.metadata.summary.isEmpty {
+          Text(app.metadata.summary).font(.ottoDisplay(13)).foregroundStyle(palette.muted)
+        }
+        Link(destination: app.reference.webURL) {
+          Text(app.reference.webURL.absoluteString).font(.ottoDisplay(12))
+        }
+        facts(app)
+        if let message = app.statusMessage {
+          Text(message).font(.ottoDisplay(12)).foregroundStyle(palette.red)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if app.status == .ready { approval(app) }
+        if let recipe = app.recipe, app.status == .ready {
+          section("How to run") {
+            if !recipe.setup.isEmpty {
+              Text("Set up once").font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+              command(recipe.setup.joined(separator: "\n"))
+            }
+            if let run = recipe.run {
+              Text("Run").font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+              command(run)
+            }
+            if !recipe.notes.isEmpty {
+              Text(recipe.notes).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
+        section("Folder") {
+          Text(abbreviated(folder.path)).font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(palette.muted).textSelection(.enabled).lineLimit(3)
+          if app.status == .ready {
+            pill("Show in Finder", symbol: "folder") {
+              NSWorkspace.shared.activateFileViewerSelecting([folder])
+            }
+          }
+        }
+        if let replacement {
+          section("Possible upgrade") {
+            Text(
+              "\(replacement.candidate.metadata.displayName) (\(replacement.candidate.reference.fullName)) does the same kind of job and is trending, with \(replacement.candidate.metadata.popularity.formatted()) \(popularityNoun(replacement.candidate.reference.source))."
+            )
+            .font(.ottoDisplay(12)).foregroundStyle(palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            pill("Swap it in", symbol: "arrow.triangle.2.circlepath") { swapping = replacement }
+          }
+        }
+        HStack(spacing: 8) {
+          if app.status == .failed {
+            pill("Try again", symbol: "arrow.clockwise") {
+              perform { _ = try await library.add(app.reference, metadata: app.metadata) }
+            }
+          }
+          Button {
+            removing = app
+          } label: {
+            Text("Remove").font(.ottoDisplay(12.5)).foregroundStyle(palette.red)
+          }
+          .buttonStyle(.plain)
+          .disabled(library.inProgress.contains(app.id))
+          .accessibilityIdentifier("apps.remove")
+        }
+      }
+      .padding(20)
+    }
+    .scrollIndicators(.hidden)
+    .background(palette.paneSurface)
+    .overlay(alignment: .leading) {
+      Rectangle().fill(palette.paper.opacity(0.08)).frame(width: 1)
+    }
+  }
+
+  private func facts(_ app: InstalledApp) -> some View {
+    let items: [String] =
+      [
+        app.reference.source.title, app.metadata.capability.title,
+        app.metadata.popularity > 0
+          ? "\(app.metadata.popularity.formatted()) \(popularityNoun(app.reference.source))" : nil,
+        app.metadata.license, app.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
+      ].compactMap { $0 }
+    return Text(items.joined(separator: " · ")).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+  }
+
+  private func approval(_ app: InstalledApp) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Toggle(
+        isOn: Binding(
+          get: { app.runApproved },
+          set: { on in
+            if on { approving = app } else { attempt { try library.setRunApproved(false, for: app.id) } }
+          })
+      ) {
+        Text("Agents may run it").font(.ottoDisplay(12.5).weight(.medium))
+      }
+      .toggleStyle(.ottoSwitch)
+      .accessibilityIdentifier("apps.approve")
+      Text(
+        app.runApproved
+          ? "Bots, sessions and automations can set it up and run it, using the commands below."
+          : "Downloaded only. Agents can read its files and see it in apps.list, but won't run anything from it until you turn this on."
+      )
+      .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  // MARK: Explore
+
+  @ViewBuilder private var explorer: some View {
+    HStack(spacing: 6) {
+      ForEach(AppExploreCategory.allCases) { item in
+        chipButton(item.title, active: shelf == item) {
+          shelf = item
+          if library.explored[item] == nil { load(item) }
+        }
+      }
+      Spacer()
+      pill("Refresh", symbol: "arrow.clockwise") { load(shelf) }
+        .disabled(exploring)
+    }
+    let candidates = library.explored[shelf] ?? []
+    if exploring, candidates.isEmpty {
+      ProgressView().controlSize(.small)
+    } else if candidates.isEmpty {
+      Text("Nothing to show yet. Refresh to look again.")
+        .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
+    } else {
+      Text("Most-starred new GitHub repositories and Hugging Face's trending models.")
+        .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+      LazyVStack(spacing: 0) {
+        ForEach(candidates) { candidate in
+          candidateRow(candidate)
+          Rectangle().fill(palette.paper.opacity(0.06)).frame(height: 1)
+        }
+      }
+    }
+  }
+
+  private func candidateRow(_ candidate: AppCandidate) -> some View {
+    let installed = library.isInstalled(candidate.reference)
+    let busy = library.inProgress.contains(candidate.id)
+    return HStack(alignment: .top, spacing: 12) {
+      Image(systemName: symbol(candidate.metadata.capability))
+        .font(.system(size: 13)).foregroundStyle(palette.muted)
+        .frame(width: 18).padding(.top, 2)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(candidate.metadata.displayName).font(.ottoDisplay(13.5).weight(.semibold))
+          Text(candidate.reference.owner).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+        }
+        if !candidate.metadata.summary.isEmpty {
+          Text(candidate.metadata.summary).font(.ottoDisplay(12)).foregroundStyle(palette.muted)
+            .lineLimit(2)
+        }
+        HStack(spacing: 5) {
+          badge(candidate.reference.source.title)
+          badge(
+            "\(candidate.metadata.popularity.formatted()) \(popularityNoun(candidate.reference.source))"
+          )
+        }
+      }
+      Spacer(minLength: 12)
+      if busy {
+        ProgressView().controlSize(.mini)
+      } else if installed {
+        Text("Added").font(.ottoDisplay(12)).foregroundStyle(palette.muted)
+      } else {
+        pill("Add", symbol: "plus") {
+          perform { _ = try await library.add(candidate.reference, metadata: candidate.metadata) }
+        }
+        .accessibilityIdentifier("apps.explore.add.\(candidate.id)")
+      }
+    }
+    .padding(.vertical, 10)
+  }
+
+  private func load(_ category: AppExploreCategory) {
+    exploring = true
+    Task {
+      do {
+        try await library.explore(category)
+        error = nil
+      } catch {
+        self.error = error.localizedDescription
+      }
+      exploring = false
+    }
+  }
+
+  // MARK: Pieces
+
+  private func symbol(_ capability: AppCapability) -> String {
+    switch capability {
+    case .imageGeneration: "photo"
+    case .videoGeneration: "film"
+    case .voice: "waveform"
+    case .tool: "shippingbox"
+    }
+  }
+
+  private func popularityNoun(_ source: AppSource) -> String {
+    source == .github ? "stars" : "likes"
+  }
+
+  private func chipButton(
+    _ title: String, count: Int? = nil, active: Bool, action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Text(title).font(.ottoDisplay(12.5).weight(active ? .semibold : .regular))
+        if let count {
+          Text("\(count)").font(.ottoDisplay(11).monospacedDigit()).foregroundStyle(palette.muted)
+        }
+      }
+      .padding(.horizontal, 10).padding(.vertical, 5)
+      .background(
+        active ? palette.raised : palette.raised.opacity(0.6),
+        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func pill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Label(title, systemImage: symbol).font(.ottoDisplay(12.5))
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func badge(_ text: String) -> some View {
+    Text(text)
+      .font(.ottoDisplay(10.5).weight(.medium))
+      .foregroundStyle(palette.paper.opacity(0.8))
+      .padding(.horizontal, 6).padding(.vertical, 2)
+      .background(Capsule().fill(palette.paper.opacity(0.08)))
+  }
+
+  private func command(_ text: String) -> some View {
+    Text(text).font(.system(size: 11.5, design: .monospaced))
+      .textSelection(.enabled)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(8)
+      .background(palette.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+  }
+
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content)
+    -> some View
+  {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title.uppercased()).font(.ottoDisplay(10.5).weight(.semibold))
+        .foregroundStyle(palette.muted).tracking(0.6)
+      content()
+    }
+  }
+
+  private func abbreviated(_ path: String) -> String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+  }
+
+  private func present<Item>(_ item: Binding<Item?>) -> Binding<Bool> {
+    Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
+  }
+
+  private func attempt(_ work: () throws -> Void) {
+    do {
+      try work()
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func perform(_ work: @escaping @MainActor () async throws -> Void) {
+    Task {
+      do {
+        try await work()
+        error = nil
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }
+  }
+}

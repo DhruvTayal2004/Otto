@@ -174,8 +174,8 @@ public struct MCPBridge: Sendable {
   /// Claude Code defers MCP tool schemas behind its ToolSearch step. That keeps the ~140 Otto
   /// tools out of every prompt, but costs a visible extra round trip before routine browser
   /// work. These core tools load up front (a few thousand cached tokens); the rest stay deferred.
-  /// Tools that only read the person's own skill library.
-  static let readOnlyTools: Set<String> = ["skill.list", "skill.read"]
+  /// Tools that only read the person's own skill and app libraries.
+  static let readOnlyTools: Set<String> = ["skill.list", "skill.read", "apps.list", "apps.get"]
 
   static let alwaysLoadedTools: Set<String> = [
     "node.list", "agent.ask_user", "docs.create",

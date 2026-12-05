@@ -209,13 +209,13 @@ public struct AppOpenOutput: Codable, Sendable, Equatable {
 public struct AppOpenTool: OttoTool {
   public static let places = [
     "home", "chat", "documents", "dashboards", "browser", "activity", "automations", "skills",
-    "files",
+    "apps", "files",
   ]
   public static let definition = ToolDefinition(
     name: "app.open",
     description:
       "Shows a place in Otto on screen so the user is looking at it: home, chat, documents, "
-      + "dashboards, browser, activity, automations, skills or files. Use docs.open instead to "
+      + "dashboards, browser, activity, automations, skills, apps or files. Use docs.open instead to "
       + "show one particular document, spreadsheet, presentation or whiteboard.",
     inputSchema: .objectSchema(
       properties: [

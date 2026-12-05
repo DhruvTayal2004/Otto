@@ -744,6 +744,7 @@ struct ChatWorkspaceView: View {
         destinationRow(
           .files, symbol: "doc.text", count: libraryItems(kinds: [.markdown, .media]).count)
         destinationRow(.skills, symbol: "sparkles", count: services.skills.entries.count)
+        destinationRow(.apps, symbol: "square.grid.2x2", count: services.appLibrary.apps.count)
       }
     }
   }
@@ -1194,6 +1195,8 @@ struct ChatWorkspaceView: View {
       )
     case .skills:
       SkillsView(services: services, library: services.skills)
+    case .apps:
+      AppsLibraryView(library: services.appLibrary)
     case .browser:
       ChatBrowserPlace(
         services: services,

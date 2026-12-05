@@ -147,6 +147,22 @@ struct CompactMemoryAndBootstrapTests {
     #expect(packet.promptText.contains("only saw in a result list"))
   }
 
+  @Test("Installed apps are listed with the rule to run only approved ones")
+  func packetListsInstalledApps() {
+    func packet(apps: [String]?) -> AgentMemoryBootstrap {
+      AgentMemoryBootstrap(
+        charter: AgentCharter(layers: [AgentCharter.ottoSafetyLayer]), personalEntries: [],
+        operatingEntries: [], project: "fixture", brainPath: "/tmp/brain",
+        permissionSummary: "workspace write", apps: apps)
+    }
+    let text = packet(apps: ["painter (github-acme-painter, image, not approved to run)"])
+      .promptText
+    #expect(text.contains("## Apps"))
+    #expect(text.contains("- painter (github-acme-painter"))
+    #expect(text.contains("runApproved is true"))
+    #expect(!packet(apps: nil).promptText.contains("## Apps"))
+  }
+
   @Test("Curation pressure counts only log entries newer than the last promotion")
   func curationPressureMeasurement() throws {
     let brain = FileManager.default.temporaryDirectory

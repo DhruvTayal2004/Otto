@@ -842,7 +842,7 @@ final class VoiceController: ObservableObject {
       else { return VoiceScreenContext(place: "Browser") }
       return VoiceScreenContext(
         place: "Browser", kind: "web page", showing: node.displayName, nodeID: node.id, url: url)
-    case .activity, .tickets, .files, .routines, .dashboards, .skills:
+    case .activity, .tickets, .files, .routines, .dashboards, .skills, .apps:
       return VoiceScreenContext(place: navigation.destination.rawValue)
     }
   }
@@ -2455,7 +2455,7 @@ final class VoiceController: ObservableObject {
     yourself afterwards, and a session you cannot see on screen can still be read: agent.get_result
     works for any session or bot in the context, running or not, so never say you cannot read one.
     To take the user somewhere in the app, call app.open with home, chat, documents, dashboards,
-    browser, activity, automations, skills or files. When the user asks you to open, show, make or
+    browser, activity, automations, skills, apps or files. When the user asks you to open, show, make or
     take them to a document, spreadsheet, presentation or whiteboard, create it if needed and then
     call docs.open so it is on screen: creating a file does not show it. When asked to explain or
     walk through something, show the place you are talking about first, then talk.

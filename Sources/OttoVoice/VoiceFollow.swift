@@ -35,6 +35,8 @@ public enum VoiceFollow: Equatable, Sendable {
       return .place("home")
     case "routine.create", "routine.update", "routine.test_run":
       return .place("automations")
+    case "apps.add", "apps.approve_run":
+      return .place("apps")
     default:
       // Reading something, or opening it with one of the tools that already shows it.
       return nil

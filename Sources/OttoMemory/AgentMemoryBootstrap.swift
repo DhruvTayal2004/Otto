@@ -167,6 +167,8 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
   /// connected as @otto_bot; paired to a private chat"). Names and status only: lines are
   /// scrubbed of anything that looks like a credential before they are stored here.
   public var connectedEcosystem: [String]?
+  /// Apps installed from GitHub and Hugging Face, one "name (id) — what it does" line each.
+  public var apps: [String]?
   public var generatedAt: Date
 
   public init(
@@ -181,6 +183,7 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
     profileContext: String? = nil,
     skills: [String]? = nil,
     connectedEcosystem: [String]? = nil,
+    apps: [String]? = nil,
     generatedAt: Date = .now
   ) {
     self.charter = charter
@@ -194,6 +197,7 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
     self.profileContext = profileContext
     self.skills = skills
     self.connectedEcosystem = connectedEcosystem.map(ConnectedEcosystem.sanitized)
+    self.apps = apps
     self.generatedAt = generatedAt
   }
 
@@ -276,6 +280,19 @@ public struct AgentMemoryBootstrap: Codable, Equatable, Sendable {
     if let connectedEcosystem, !connectedEcosystem.isEmpty {
       sections.append(ConnectedEcosystem.section(connectedEcosystem))
     }
+    if let apps, !apps.isEmpty {
+      sections.append(
+        """
+        ## Apps
+
+        Open-source apps installed in Otto from GitHub and Hugging Face. When a task needs one \
+        (for example an image or video generator), call Otto's apps.get tool with its id for its \
+        folder and how to run it. Run an app only when apps.get says runApproved is true; \
+        otherwise ask the person, or call apps.approve_run.
+
+        \(apps.map { "- \($0)" }.joined(separator: "\n"))
+        """)
+    }
     sections.append("## Memory rules\n\n" + Self.memoryToolGuidance)
     if let curationNudge {
       sections.append("## Memory curation\n\n" + curationNudge)
@@ -331,7 +348,8 @@ public struct AgentMemoryBootstrapBuilder: Sendable {
     permissionSummary: String,
     peerAgents: [String] = [],
     skills: [String] = [],
-    connectedEcosystem: [String] = []
+    connectedEcosystem: [String] = [],
+    apps: [String] = []
   ) async -> AgentMemoryBootstrap {
     var layers = [AgentCharter.ottoSafetyLayer]
     if let projectCharterPath,
@@ -354,7 +372,8 @@ public struct AgentMemoryBootstrapBuilder: Sendable {
       curationNudge: BrainCurationPressure.measure(brainPath: brainPath).nudgeText,
       profileContext: profileContext,
       skills: skills.isEmpty ? nil : skills,
-      connectedEcosystem: connectedEcosystem.isEmpty ? nil : connectedEcosystem
+      connectedEcosystem: connectedEcosystem.isEmpty ? nil : connectedEcosystem,
+      apps: apps.isEmpty ? nil : apps
     )
   }
 }

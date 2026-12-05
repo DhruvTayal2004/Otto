@@ -309,6 +309,7 @@ public enum ChatSurfaceDestination: String, Codable, CaseIterable, Identifiable,
   case documents = "Documents"
   case browser = "Browser"
   case skills = "Skills"
+  case apps = "Apps"
 
   /// A place added by a newer Otto (or Otto Dev) falls back to the conversation. Failing here
   /// fails the whole workspace snapshot, which used to let the next save wipe every session.
