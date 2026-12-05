@@ -534,14 +534,47 @@ public struct BrowserTypeTool: OttoTool {
       nodeID: input.nodeID, store: store, runtime: runtime, context: context)
     let resolved = try await runtime.resolveElement(
       nodeID: input.nodeID, reference: input.elementID)
-    return try await runtime.interact(
-      nodeID: input.nodeID,
-      request: BrowserInteractionRequest(
-        revision: resolved.pageRevision,
-        kind: .type,
-        elementID: resolved.elementID,
-        text: input.text
-      ))
+    let field = await runtime.inspectedElement(
+      nodeID: input.nodeID, elementID: resolved.elementID)
+    var request = BrowserInteractionRequest(
+      revision: resolved.pageRevision, kind: .type, elementID: resolved.elementID,
+      text: input.text)
+    var attempt = 0
+    while true {
+      do {
+        return try await runtime.interact(nodeID: input.nodeID, request: request)
+      } catch let error as BrowserRuntimeError
+        where error == .stalePageSnapshot || error.isElementNotFound
+      {
+        // Search boxes and editors often swap their node right after they appear (Wikipedia's
+        // search mounts its real component after the icon is clicked), so the field from the
+        // last inspection is gone even though an identical one is on screen. Typing replaces
+        // the field's contents, so finding that same field again and retrying is safe.
+        attempt += 1
+        guard let field, attempt <= Self.reacquireAttempts else { throw error }
+        try await Task.sleep(for: Self.reacquireDelay)
+        let page = try await runtime.inspectPage(nodeID: input.nodeID)
+        guard let match = Self.sameField(as: field, in: page) else { throw error }
+        request.revision = page.pageRevision
+        request.elementID = match.id
+      }
+    }
+  }
+
+  static let reacquireAttempts = 3
+  static let reacquireDelay = Duration.milliseconds(150)
+
+  /// The one text field in `page` with the same accessible name, role and placeholder as
+  /// `field`. Element IDs are renumbered on every inspection, so they cannot be reused.
+  static func sameField(as field: BrowserPageElement, in page: BrowserPageSnapshot)
+    -> BrowserPageElement?
+  {
+    guard !field.name.isEmpty || field.placeholder?.isEmpty == false else { return nil }
+    let matches = page.elements.filter {
+      $0.actions.contains(.type) && $0.name == field.name && $0.role == field.role
+        && $0.placeholder == field.placeholder
+    }
+    return matches.count == 1 ? matches.first : nil
   }
 }
 

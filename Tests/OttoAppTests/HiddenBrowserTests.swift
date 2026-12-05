@@ -288,3 +288,126 @@ extension HiddenBrowserTests {
     #expect(dispatched == 1)
   }
 }
+
+extension HiddenBrowserTests {
+  @MainActor
+  private static func handlerBackedBrowser(
+    elements: @escaping @MainActor (Int) -> [BrowserPageElement],
+    interact: @escaping BrowserInteractionHandler
+  ) async throws -> (CanvasStore, BrowserRuntime, UUID, () -> Int) {
+    let store = CanvasStore()
+    let runtime = BrowserRuntime()
+    let receipt = store.dispatch(.createNode(kind: .browser, at: WorldPoint(x: 0, y: 0)))
+    let id = try #require(receipt.affectedNodeIDs.first)
+    let session = BrowserSession(url: "https://en.wikipedia.org/wiki/Main_Page")
+    store.dispatch(.setBrowserSession(id: id, session: session))
+    await runtime.synchronize(nodeID: id, session: session)
+    var inspections = 0
+    await runtime.registerPageHandler(
+      nodeID: id,
+      snapshot: { id in
+        inspections += 1
+        return .init(
+          nodeID: id, url: "https://en.wikipedia.org/wiki/Main_Page",
+          pageRevision: "r\(inspections)", elements: elements(inspections))
+      },
+      interact: interact,
+      assess: { _, _ in .init(requiresConfirmation: false) })
+    return (store, runtime, id, { inspections })
+  }
+
+  private static func searchBox(_ id: String, name: String = "Search Wikipedia")
+    -> BrowserPageElement
+  {
+    .init(
+      id: id, role: "textbox", name: name, placeholder: "Search Wikipedia",
+      bounds: .init(x: 0, y: 0, width: 200, height: 30), actions: [.type])
+  }
+
+  @Test @MainActor func typeFindsAFieldThePageSwappedAfterInspection() async throws {
+    var typedInto: [String] = []
+    let (store, runtime, id, _) = try await Self.handlerBackedBrowser(
+      // The re-rendered page numbers its elements differently, and e2 is now another field.
+      elements: { inspection in
+        inspection == 1
+          ? [Self.searchBox("e2")]
+          : [Self.searchBox("e2", name: "Language"), Self.searchBox("e5")]
+      },
+      interact: { id, request in
+        if request.revision == "r1" { throw BrowserRuntimeError.pageElementNotFound("e2") }
+        typedInto.append(request.elementID ?? "")
+        return .init(
+          nodeID: id, pageRevision: request.revision, url: "https://en.wikipedia.org",
+          message: "Entered text")
+      })
+    let context = ToolContext(actorID: "test", scopes: [.canvasRead, .canvasWrite])
+    let page = try await runtime.inspectPage(nodeID: id)
+    let result = try await BrowserTypeTool(store: store, runtime: runtime).call(
+      BrowserTypeInput(nodeID: id, pageRevision: page.pageRevision, elementID: "e2", text: "Otto"),
+      context: context)
+    #expect(result.message == "Entered text")
+    #expect(typedInto == ["e5"])
+  }
+
+  @Test @MainActor func typeStopsWhenTheSwappedFieldCannotBeFoundAgain() async throws {
+    var attempts = 0
+    let (store, runtime, id, inspections) = try await Self.handlerBackedBrowser(
+      elements: { inspection in inspection == 1 ? [Self.searchBox("e2")] : [] },
+      interact: { _, _ in
+        attempts += 1
+        throw BrowserRuntimeError.pageElementNotFound("e2")
+      })
+    let context = ToolContext(actorID: "test", scopes: [.canvasRead, .canvasWrite])
+    _ = try await runtime.inspectPage(nodeID: id)
+    await #expect(throws: BrowserRuntimeError.pageElementNotFound("e2")) {
+      try await BrowserTypeTool(store: store, runtime: runtime).call(
+        BrowserTypeInput(nodeID: id, elementID: "Search Wikipedia", text: "Otto"),
+        context: context)
+    }
+    #expect(attempts == 1)
+    #expect(inspections() == 2)
+  }
+
+  @Test @MainActor func typeReachesASearchBoxReplacedAfterInspectInWebKit() async throws {
+    _ = NSApplication.shared
+    let store = CanvasStore()
+    let runtime = BrowserRuntime()
+    let receipt = store.dispatch(.createNode(kind: .browser, at: WorldPoint(x: 0, y: 0)))
+    let id = try #require(receipt.affectedNodeIDs.first)
+    let html = """
+      <span id="slot"></span><button id="out">empty</button>
+      <script>
+        const mount = () => {
+          const input = document.createElement('input');
+          input.setAttribute('aria-label', 'Search Wikipedia');
+          input.oninput = () => { document.getElementById('out').textContent = input.value; };
+          document.getElementById('slot').replaceChildren(input);
+        };
+        mount();
+        setTimeout(mount, 500);
+      </script>
+      """
+    let session = BrowserSession(
+      url: "data:text/html;base64," + Data(html.utf8).base64EncodedString())
+    store.dispatch(.setBrowserSession(id: id, session: session))
+    await runtime.synchronize(nodeID: id, session: session)
+    await BrowserRendererPool.configure(store: store, runtime: runtime)
+    defer {
+      store.dispatch(.closeNode(id))
+      BrowserRendererPool.prune(snapshot: store.snapshot)
+    }
+    let page = try await runtime.inspectPage(nodeID: id)
+    let box = try #require(page.elements.first(where: { $0.name == "Search Wikipedia" }))
+    // Let the page replace the box with an identical new node, as Wikipedia's search does.
+    try await Task.sleep(for: .milliseconds(900))
+    _ = try await BrowserTypeTool(store: store, runtime: runtime).call(
+      BrowserTypeInput(nodeID: id, elementID: box.id, text: "Otto"),
+      context: ToolContext(actorID: "test", scopes: [.canvasRead, .canvasWrite]))
+    var changed = try await runtime.inspectPage(nodeID: id)
+    for _ in 0..<20 where !changed.elements.contains(where: { $0.name == "Otto" }) {
+      try await Task.sleep(for: .milliseconds(100))
+      changed = try await runtime.inspectPage(nodeID: id)
+    }
+    #expect(changed.elements.contains(where: { $0.name == "Otto" }))
+  }
+}
