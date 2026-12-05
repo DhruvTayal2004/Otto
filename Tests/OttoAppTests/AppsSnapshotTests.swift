@@ -65,6 +65,10 @@ struct AppsSnapshotTests {
     canvas.dispatch(.setTheme(themeID))
     let library = AppLibraryStore(workspacePath: workspace.path, catalog: offline)
     try library.setRunApproved(true, for: wan.id)
+    try library.setCategory("video", assigned: true, for: comfy.id)
+    let reels = try library.createCategory(named: "Reels")
+    try library.setCategory(reels.id, assigned: true, for: comfy.id)
+    try library.setCategory(reels.id, assigned: true, for: wan.id)
     let services = ApplicationServices(
       store: canvas, appLibrary: library, workspacePath: workspace.path)
     let voice = VoiceController(

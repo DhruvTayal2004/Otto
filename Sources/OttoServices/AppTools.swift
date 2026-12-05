@@ -12,12 +12,19 @@ public struct AppSummaryOutput: Codable, Sendable, Equatable {
   public var summary: String
   public var status: String
   public var runApproved: Bool
+  /// The person's categories for this app, e.g. ["Image", "Video"].
+  public var categories: [String]
 }
 
 public struct AppListInput: Codable, Sendable {
   /// imageGeneration, videoGeneration, voice or tool.
   public var capability: String?
-  public init(capability: String? = nil) { self.capability = capability }
+  /// A category name from the Apps page, e.g. "Video" or one the person made.
+  public var category: String?
+  public init(capability: String? = nil, category: String? = nil) {
+    self.capability = capability
+    self.category = category
+  }
 }
 
 public struct AppListOutput: Codable, Sendable, Equatable {
@@ -49,6 +56,7 @@ public struct AppDetailOutput: Codable, Sendable, Equatable {
   public var notes: String
   /// What the agent may and may not do with this app right now.
   public var guidance: String
+  public var categories: [String]
 }
 
 public struct AppAddInput: Codable, Sendable {
@@ -93,7 +101,11 @@ public struct AppListTool: OttoTool {
       + "an app's folder and how to run it.",
     inputSchema: .objectSchema(properties: [
       "capability": .stringSchema(
-        description: "Optional filter: imageGeneration, videoGeneration, voice or tool")
+        description: "Optional filter: imageGeneration, videoGeneration, voice or tool"),
+      "category": .stringSchema(
+        description:
+          "Optional filter: a category from the Apps page, built in (Image, Video, Voice, "
+          + "Tools) or one the person made"),
     ]),
     outputSchema: .objectSchema(), requiredScopes: [.agentRead], riskLevel: .read)
   private let handler: @Sendable (AppListInput) async throws -> AppListOutput
@@ -193,7 +205,8 @@ extension ApplicationServices {
     try await registry.register(
       AppListTool { [weak self] input in
         guard let self else { throw ToolRegistryError.invalidInput("Otto unavailable") }
-        return try await self.appListOutput(capability: input.capability)
+        return try await self.appListOutput(
+          capability: input.capability, category: input.category)
       })
     try await registry.register(
       AppGetTool { [weak self] name in
@@ -224,13 +237,22 @@ extension ApplicationServices {
         app.metadata.summary.count > 160
         ? String(app.metadata.summary.prefix(157)) + "…" : app.metadata.summary
       let approval = app.runApproved ? "approved to run" : "not approved to run"
-      return "\(app.name) (\(app.id), \(app.metadata.capability.title.lowercased()), \(approval))"
+      let shelves = categoryNames(app).joined(separator: " and ").lowercased()
+      return "\(app.name) (\(app.id), \(shelves), \(approval))"
         + (summary.isEmpty ? "" : " — \(summary)")
     }
   }
 
-  func appListOutput(capability: String?) throws -> AppListOutput {
+  func appListOutput(capability: String?, category: String? = nil) throws -> AppListOutput {
     var apps = appLibrary.apps
+    if let category, !category.isEmpty {
+      guard let shelf = appLibrary.category(named: category) else {
+        throw ToolRegistryError.invalidInput(
+          "No category called \(category). Categories: "
+            + appLibrary.categories.map(\.name).joined(separator: ", ") + ".")
+      }
+      apps = appLibrary.apps(in: shelf.id)
+    }
     if let capability, !capability.isEmpty {
       guard let wanted = AppCapability(rawValue: capability) else {
         throw ToolRegistryError.invalidInput(
@@ -244,8 +266,12 @@ extension ApplicationServices {
           name: app.name, app: app.id, source: app.reference.source.title,
           repository: app.reference.fullName, capability: app.metadata.capability.rawValue,
           summary: app.metadata.summary, status: app.status.rawValue,
-          runApproved: app.runApproved)
+          runApproved: app.runApproved, categories: categoryNames(app))
       })
+  }
+
+  func categoryNames(_ app: InstalledApp) -> [String] {
+    appLibrary.categoryIDs(of: app).compactMap { appLibrary.category(id: $0)?.name }
   }
 
   func appDetail(named name: String) throws -> AppDetailOutput {
@@ -279,7 +305,7 @@ extension ApplicationServices {
       status: app.status.rawValue, statusMessage: app.statusMessage,
       folder: appLibrary.folder(of: app).path, runApproved: app.runApproved,
       setup: app.recipe?.setup ?? [], run: app.recipe?.run, notes: app.recipe?.notes ?? "",
-      guidance: guidance)
+      guidance: guidance, categories: categoryNames(app))
   }
 
   func appExplore(category: String?) async throws -> AppExploreOutput {

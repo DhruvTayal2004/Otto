@@ -34,23 +34,75 @@ public enum AppCapability: String, Codable, CaseIterable, Identifiable, Sendable
     }
   }
 
+  static let videoTags: Set<String> = [
+    "text-to-video", "image-to-video", "video-generation", "video-diffusion", "ai-video",
+  ]
+  static let imageTags: Set<String> = [
+    "text-to-image", "image-to-image", "image-generation", "stable-diffusion", "diffusion",
+    "flux", "comfyui", "diffusers",
+  ]
+  static let voiceTags: Set<String> = [
+    "text-to-speech", "text-to-audio", "tts", "voice-cloning", "speech-synthesis",
+  ]
+
+  /// Every capability the tags point to, most specific first. Empty when none match.
+  public static func matches(pipelineTag: String?, topics: [String]) -> [AppCapability] {
+    let tags = Set(([pipelineTag].compactMap { $0 } + topics).map { $0.lowercased() })
+    let shelves: [(Set<String>, AppCapability)] = [
+      (videoTags, .videoGeneration), (imageTags, .imageGeneration), (voiceTags, .voice),
+    ]
+    return shelves.filter { !tags.isDisjoint(with: $0.0) }.map(\.1)
+  }
+
   /// Hugging Face's `pipeline_tag` and GitHub topics, mapped to a capability.
   public static func infer(pipelineTag: String?, topics: [String]) -> AppCapability {
-    let tags = Set(([pipelineTag].compactMap { $0 } + topics).map { $0.lowercased() })
-    let video: Set = [
-      "text-to-video", "image-to-video", "video-generation", "video-diffusion", "ai-video",
-    ]
-    let image: Set = [
-      "text-to-image", "image-to-image", "image-generation", "stable-diffusion", "diffusion",
-      "flux", "comfyui", "diffusers",
-    ]
-    let voice: Set = [
-      "text-to-speech", "text-to-audio", "tts", "voice-cloning", "speech-synthesis",
-    ]
-    if !tags.isDisjoint(with: video) { return .videoGeneration }
-    if !tags.isDisjoint(with: image) { return .imageGeneration }
-    if !tags.isDisjoint(with: voice) { return .voice }
-    return .tool
+    matches(pipelineTag: pipelineTag, topics: topics).first ?? .tool
+  }
+}
+
+/// A shelf on the Apps page. Image, Video, Voice and Tools are built in; people add their own.
+/// An app can sit on several shelves (ComfyUI makes images and video).
+public struct AppCategory: Codable, Equatable, Hashable, Identifiable, Sendable {
+  public var id: String
+  public var name: String
+  public var isBuiltIn: Bool
+  /// SF Symbol shown on the shelf's chip.
+  public var symbol: String
+
+  public init(id: String, name: String, isBuiltIn: Bool = false, symbol: String = "tag") {
+    self.id = id
+    self.name = name
+    self.isBuiltIn = isBuiltIn
+    self.symbol = symbol
+  }
+
+  public static let image = AppCategory(id: "image", name: "Image", isBuiltIn: true, symbol: "photo")
+  public static let video = AppCategory(id: "video", name: "Video", isBuiltIn: true, symbol: "film")
+  public static let voice = AppCategory(
+    id: "voice", name: "Voice", isBuiltIn: true, symbol: "waveform")
+  public static let tools = AppCategory(
+    id: "tools", name: "Tools", isBuiltIn: true, symbol: "shippingbox")
+  public static let builtIn: [AppCategory] = [.image, .video, .voice, .tools]
+
+  static func id(for capability: AppCapability) -> String {
+    switch capability {
+    case .imageGeneration: AppCategory.image.id
+    case .videoGeneration: AppCategory.video.id
+    case .voice: AppCategory.voice.id
+    case .tool: AppCategory.tools.id
+    }
+  }
+
+  /// Where a new app starts: its main capability plus any other its tags clearly point to
+  /// (a Hugging Face pipeline tag, GitHub topics). Tools when nothing matches.
+  public static func defaultIDs(for metadata: AppMetadata) -> [String] {
+    let matched = AppCapability.matches(pipelineTag: nil, topics: metadata.topics)
+    var ids = [id(for: metadata.capability)]
+    for capability in matched where !ids.contains(id(for: capability)) {
+      ids.append(id(for: capability))
+    }
+    if ids.count > 1 { ids.removeAll { $0 == AppCategory.tools.id } }
+    return ids
   }
 }
 
@@ -278,6 +330,9 @@ public struct InstalledApp: Codable, Equatable, Identifiable, Sendable {
   public var addedAt: Date
   public var updatedAt: Date
   public var sizeBytes: Int64?
+  /// Shelves this app is on. Nil for apps saved before categories existed: they show on their
+  /// default shelves until the person changes them.
+  public var categoryIDs: [String]?
 
   public init(
     reference: AppReference, metadata: AppMetadata, status: AppInstallStatus = .downloading,

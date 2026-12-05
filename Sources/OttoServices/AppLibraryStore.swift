@@ -11,6 +11,9 @@ public final class AppLibraryStore: ObservableObject {
   private struct State: Codable {
     var schemaVersion = 1
     var apps: [InstalledApp] = []
+    /// The person's own categories. Built-in ones are not stored. Optional so files written
+    /// before categories existed still decode.
+    var categories: [AppCategory]?
   }
 
   public enum AppError: Error, LocalizedError, Equatable {
@@ -19,6 +22,11 @@ public final class AppLibraryStore: ObservableObject {
     case unknownApp(String)
     case busy(String)
     case unsafePath
+    case emptyCategoryName
+    case categoryNameTooLong
+    case duplicateCategory(String)
+    case unknownCategory(String)
+    case builtInCategory(String)
 
     public var errorDescription: String? {
       switch self {
@@ -28,6 +36,12 @@ public final class AppLibraryStore: ObservableObject {
       case .unknownApp(let name): "There is no app called \"\(name)\". Call apps.list to see them."
       case .busy(let name): "\(name) is still downloading."
       case .unsafePath: "That folder isn't inside Otto's apps folder, so Otto left it alone."
+      case .emptyCategoryName: "Give the category a name."
+      case .categoryNameTooLong:
+        "Keep category names under \(AppLibraryStore.maxCategoryName) characters."
+      case .duplicateCategory(let name): "There is already a category called \"\(name)\"."
+      case .unknownCategory(let name): "There is no category called \"\(name)\"."
+      case .builtInCategory(let name): "\(name) is built in, so it can't be renamed or deleted."
       }
     }
   }
@@ -70,6 +84,96 @@ public final class AppLibraryStore: ObservableObject {
   }
 
   public var apps: [InstalledApp] { state.apps.sorted { $0.addedAt > $1.addedAt } }
+
+  // MARK: Categories
+
+  public nonisolated static let maxCategoryName = 40
+
+  /// Built-in categories first, then the person's own in the order they made them.
+  public var categories: [AppCategory] { AppCategory.builtIn + (state.categories ?? []) }
+
+  public func category(id: String) -> AppCategory? { categories.first { $0.id == id } }
+
+  /// Finds a category by id or name, ignoring case.
+  public func category(named reference: String) -> AppCategory? {
+    let key = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+    return category(id: key)
+      ?? categories.first { $0.name.caseInsensitiveCompare(key) == .orderedSame }
+  }
+
+  /// The categories an app is on, in category order. Apps nobody has sorted yet use their defaults.
+  public func categoryIDs(of app: InstalledApp) -> [String] {
+    let ids = app.categoryIDs ?? AppCategory.defaultIDs(for: app.metadata)
+    return categories.map(\.id).filter(ids.contains)
+  }
+
+  public func apps(in categoryID: String?) -> [InstalledApp] {
+    guard let categoryID else { return apps }
+    return apps.filter { categoryIDs(of: $0).contains(categoryID) }
+  }
+
+  @discardableResult
+  public func createCategory(named name: String) throws -> AppCategory {
+    let clean = try validCategoryName(name, excluding: nil)
+    let created = AppCategory(id: "custom-\(UUID().uuidString.lowercased())", name: clean)
+    var next = state
+    next.categories = (next.categories ?? []) + [created]
+    try save(next)
+    return created
+  }
+
+  public func renameCategory(_ id: String, to name: String) throws {
+    let existing = try customCategory(id)
+    let clean = try validCategoryName(name, excluding: id)
+    var next = state
+    next.categories = next.categories?.map {
+      $0.id == existing.id ? AppCategory(id: $0.id, name: clean, symbol: $0.symbol) : $0
+    }
+    try save(next)
+  }
+
+  /// Deletes one of the person's categories and takes every app off it. The apps stay.
+  public func deleteCategory(_ id: String) throws {
+    let existing = try customCategory(id)
+    var next = state
+    next.categories?.removeAll { $0.id == existing.id }
+    next.apps = next.apps.map { app in
+      var app = app
+      app.categoryIDs = app.categoryIDs?.filter { $0 != existing.id }
+      return app
+    }
+    try save(next)
+  }
+
+  /// Puts an app on a category, or takes it off.
+  public func setCategory(_ categoryID: String, assigned: Bool, for appID: String) throws {
+    guard var app = app(id: appID) else { throw AppError.unknownApp(appID) }
+    guard category(id: categoryID) != nil else { throw AppError.unknownCategory(categoryID) }
+    var ids = categoryIDs(of: app)
+    if assigned, !ids.contains(categoryID) { ids.append(categoryID) }
+    if !assigned { ids.removeAll { $0 == categoryID } }
+    app.categoryIDs = categories.map(\.id).filter(ids.contains)
+    app.updatedAt = .now
+    try upsert(app)
+  }
+
+  private func customCategory(_ id: String) throws -> AppCategory {
+    guard let found = category(id: id) else { throw AppError.unknownCategory(id) }
+    guard !found.isBuiltIn else { throw AppError.builtInCategory(found.name) }
+    return found
+  }
+
+  private func validCategoryName(_ name: String, excluding id: String?) throws -> String {
+    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { throw AppError.emptyCategoryName }
+    guard clean.count <= Self.maxCategoryName else { throw AppError.categoryNameTooLong }
+    if let clash = categories.first(where: {
+      $0.id != id && $0.name.caseInsensitiveCompare(clean) == .orderedSame
+    }) {
+      throw AppError.duplicateCategory(clash.name)
+    }
+    return clean
+  }
 
   public func app(id: String) -> InstalledApp? { state.apps.first { $0.id == id } }
 
@@ -123,6 +227,7 @@ public final class AppLibraryStore: ObservableObject {
       app(id: reference.slug)
       ?? InstalledApp(reference: reference, metadata: metadata)
     app.metadata = metadata
+    if app.categoryIDs == nil { app.categoryIDs = AppCategory.defaultIDs(for: metadata) }
     app.status = .downloading
     app.statusMessage = nil
     // New files mean a new decision: an approval never carries over to a fresh download.
@@ -174,8 +279,16 @@ public final class AppLibraryStore: ObservableObject {
   /// Adds `replacement.candidate`, and removes the old app only once the new one downloaded.
   @discardableResult
   public func swap(_ replacement: AppReplacement) async throws -> InstalledApp {
-    let added = try await add(replacement.candidate.reference, metadata: replacement.candidate.metadata)
-    if added.status == .ready { try remove(replacement.installed) }
+    let oldCategories = app(id: replacement.installed).map(categoryIDs(of:))
+    var added = try await add(
+      replacement.candidate.reference, metadata: replacement.candidate.metadata)
+    guard added.status == .ready else { return added }
+    // The replacement takes over the old app's shelves.
+    if let oldCategories {
+      added.categoryIDs = oldCategories
+      try upsert(added)
+    }
+    try remove(replacement.installed)
     return added
   }
 

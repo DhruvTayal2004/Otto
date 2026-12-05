@@ -9,7 +9,11 @@ struct AppsLibraryView: View {
   @ObservedObject var library: AppLibraryStore
   @Environment(\.ottoPalette) private var palette
   @State private var mode: Mode = .library
-  @State private var capability: AppCapability?
+  /// The category shown in the grid; nil is All.
+  @State private var categoryFilter: String?
+  @State private var naming: CategoryNaming?
+  @State private var categoryName = ""
+  @State private var deletingCategory: AppCategory?
   @State private var shelf: AppExploreCategory = .trending
   @State private var link = ""
   @State private var selectedID: String?
@@ -24,6 +28,12 @@ struct AppsLibraryView: View {
     _selectedID = State(initialValue: selected)
   }
 
+  /// Making a category (and putting `appID` on it straight away), or renaming one.
+  enum CategoryNaming: Equatable {
+    case create(appID: String?)
+    case rename(AppCategory)
+  }
+
   enum Mode: String, CaseIterable, Identifiable {
     case library = "Library"
     case explore = "Explore"
@@ -31,7 +41,7 @@ struct AppsLibraryView: View {
   }
 
   private var visible: [InstalledApp] {
-    library.apps.filter { capability == nil || $0.metadata.capability == capability }
+    library.apps(in: categoryFilter)
   }
 
   private var selected: InstalledApp? { selectedID.flatMap(library.app(id:)) }
@@ -99,6 +109,27 @@ struct AppsLibraryView: View {
     } message: {
       Text("The old app stays until the new one has downloaded. The new one starts unapproved.")
     }
+    .alert(namingTitle, isPresented: present($naming)) {
+      TextField("Category name", text: $categoryName)
+      Button(namingAction) { commitNaming() }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("For example Marketing, Reels or Client work. An app can be in several categories.")
+    }
+    .confirmationDialog(
+      "Delete the \(deletingCategory?.name ?? "") category?", isPresented: present($deletingCategory),
+      titleVisibility: .visible
+    ) {
+      Button("Delete category", role: .destructive) {
+        if let category = deletingCategory {
+          attempt { try library.deleteCategory(category.id) }
+          if categoryFilter == category.id { categoryFilter = nil }
+        }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("The apps in it stay in your library and in their other categories.")
+    }
   }
 
   // MARK: Header and adding
@@ -165,21 +196,40 @@ struct AppsLibraryView: View {
   @ViewBuilder private var libraryList: some View {
     ScrollView(.horizontal) {
       HStack(spacing: 6) {
-        chipButton("All", count: library.apps.count, active: capability == nil) {
-          capability = nil
+        chipButton("All", count: library.apps.count, active: categoryFilter == nil) {
+          categoryFilter = nil
         }
-        ForEach(AppCapability.allCases) { item in
+        ForEach(library.categories) { category in
           chipButton(
-            item.title, count: library.apps.filter { $0.metadata.capability == item }.count,
-            active: capability == item
-          ) { capability = item }
+            category.name, count: library.apps(in: category.id).count,
+            active: categoryFilter == category.id
+          ) { categoryFilter = category.id }
+          .contextMenu {
+            if !category.isBuiltIn {
+              Button("Rename…") { beginNaming(.rename(category)) }
+              Button("Delete…", role: .destructive) { deletingCategory = category }
+            }
+          }
+          .help(category.isBuiltIn ? category.name : "Right-click to rename or delete")
+          .accessibilityIdentifier("apps.category.\(category.id)")
         }
+        Button {
+          beginNaming(.create(appID: nil))
+        } label: {
+          Label("New category", systemImage: "plus").font(.ottoDisplay(12.5))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .overlay(
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("apps.category.new")
       }
     }
     .scrollIndicators(.hidden)
     if visible.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
-        Text(library.apps.isEmpty ? "No apps yet." : "No apps of this kind yet.")
+        Text(library.apps.isEmpty ? "No apps yet." : "No apps in this category yet.")
           .font(.ottoDisplay(14).weight(.semibold))
         Text(
           "Paste a repository link above, or open Explore to browse trending image, video and other open-source tools."
@@ -342,6 +392,7 @@ struct AppsLibraryView: View {
           Text(message).font(.ottoDisplay(12)).foregroundStyle(palette.red)
             .fixedSize(horizontal: false, vertical: true)
         }
+        categoryPicker(app)
         if app.status == .ready { approval(app) }
         if let recipe = app.recipe, app.status == .ready {
           section("How to run") {
@@ -406,7 +457,7 @@ struct AppsLibraryView: View {
   private func facts(_ app: InstalledApp) -> some View {
     let items: [String] =
       [
-        app.reference.source.title, app.metadata.capability.title,
+        app.reference.source.title,
         app.metadata.popularity > 0
           ? "\(app.metadata.popularity.formatted()) \(popularityNoun(app.reference.source))" : nil,
         app.metadata.license, app.sizeBytes.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil },
@@ -434,6 +485,81 @@ struct AppsLibraryView: View {
       )
       .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
       .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  // MARK: Categories
+
+  /// Every category as a chip; filled ones hold this app. Tap to add or take it off.
+  private func categoryPicker(_ app: InstalledApp) -> some View {
+    let assigned = Set(library.categoryIDs(of: app))
+    return section("Categories") {
+      LazyVGrid(
+        columns: [GridItem(.adaptive(minimum: 84), spacing: 6, alignment: .leading)],
+        alignment: .leading, spacing: 6
+      ) {
+        ForEach(library.categories) { category in
+          let on = assigned.contains(category.id)
+          Button {
+            attempt { try library.setCategory(category.id, assigned: !on, for: app.id) }
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: on ? "checkmark" : category.symbol).font(.system(size: 10, weight: .semibold))
+              Text(category.name).font(.ottoDisplay(12).weight(on ? .semibold : .regular)).lineLimit(1)
+            }
+            .foregroundStyle(on ? palette.onSignal : palette.paper)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+              on ? palette.signal : palette.raised,
+              in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("\(category.name), \(on ? "on" : "off")")
+          .accessibilityIdentifier("apps.detail.category.\(category.id)")
+        }
+        Button {
+          beginNaming(.create(appID: app.id))
+        } label: {
+          Label("New", systemImage: "plus").font(.ottoDisplay(12))
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(
+              RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
+        }
+        .buttonStyle(.plain)
+      }
+      Text("Pick every job you use it for. It shows in each of those categories.")
+        .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+    }
+  }
+
+  private var namingTitle: String {
+    if case .rename(let category) = naming { return "Rename \(category.name)" }
+    return "New category"
+  }
+
+  private var namingAction: String {
+    if case .rename = naming { return "Rename" }
+    return "Create"
+  }
+
+  private func beginNaming(_ request: CategoryNaming) {
+    if case .rename(let category) = request { categoryName = category.name } else { categoryName = "" }
+    naming = request
+  }
+
+  private func commitNaming() {
+    guard let request = naming else { return }
+    attempt {
+      switch request {
+      case .rename(let category):
+        try library.renameCategory(category.id, to: categoryName)
+      case .create(let appID):
+        let created = try library.createCategory(named: categoryName)
+        if let appID { try library.setCategory(created.id, assigned: true, for: appID) }
+      }
     }
   }
 
