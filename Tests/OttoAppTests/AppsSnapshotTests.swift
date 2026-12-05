@@ -30,13 +30,16 @@ struct AppsSnapshotTests {
         if fail { throw AppCloneError.failed("the repository wasn't found, or it's private.") }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         for name in files { try Data().write(to: destination.appending(path: name)) }
+        // A little weight so the Size section has something to show.
+        try Data(count: 3_400_000).write(to: destination.appending(path: "sample.bin"))
       }
     }
     func add(_ link: String, _ metadata: AppMetadata, files: [String], fail: Bool = false)
       async throws -> InstalledApp
     {
       let store = AppLibraryStore(
-        workspacePath: workspace.path, catalog: offline, cloner: cloner(files, fail: fail))
+        workspacePath: workspace.path, catalog: offline, cloner: cloner(files, fail: fail),
+        approvalsDirectory: workspace.appending(path: "approvals"))
       return try await store.add(AppReference.parse(link)!, metadata: metadata)
     }
     _ = try await add(
@@ -50,7 +53,8 @@ struct AppsSnapshotTests {
       "hf:Wan-AI/Wan2.2-TI2V-5B",
       AppMetadata(
         displayName: "Wan2.2-TI2V-5B", summary: "Text To Video model for diffusers",
-        popularity: 1111, license: "apache-2.0", capability: .videoGeneration),
+        popularity: 1111, license: "apache-2.0", capability: .videoGeneration,
+        downloadBytes: 10_900_000_000),
       files: ["model_index.json"])
     let comfy = try await add(
       "https://github.com/comfyanonymous/ComfyUI",
@@ -58,12 +62,15 @@ struct AppsSnapshotTests {
         displayName: "ComfyUI",
         summary:
           "The most powerful and modular diffusion model GUI, API and backend with a graph/nodes interface.",
-        popularity: 98_400, license: "GPL-3.0", capability: .imageGeneration),
+        popularity: 98_400, license: "GPL-3.0", capability: .imageGeneration,
+        downloadBytes: 41_000_000),
       files: ["requirements.txt", "main.py"])
 
     let canvas = CanvasStore()
     canvas.dispatch(.setTheme(themeID))
-    let library = AppLibraryStore(workspacePath: workspace.path, catalog: offline)
+    let library = AppLibraryStore(
+      workspacePath: workspace.path, catalog: offline,
+      approvalsDirectory: workspace.appending(path: "approvals"))
     try library.setRunApproved(true, for: wan.id)
     try library.setCategory("video", assigned: true, for: comfy.id)
     let reels = try library.createCategory(named: "Reels")
@@ -98,6 +105,15 @@ struct AppsSnapshotTests {
     try render(
       detail, size: CGSize(width: 1280, height: 860),
       to: "\(output)/apps-detail-\(themeID).png", light: theme.isLightAppearance)
+
+    let model = ZStack {
+      ThemeBackgroundView(theme: theme, isActive: false, scrimScale: 0.25)
+      AppsLibraryView(library: library, selected: wan.id)
+    }
+    .environment(\.ottoPalette, palette)
+    try render(
+      model, size: CGSize(width: 1280, height: 980),
+      to: "\(output)/apps-model-\(themeID).png", light: theme.isLightAppearance)
   }
 
   @MainActor private func render<V: View>(

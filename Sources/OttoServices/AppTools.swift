@@ -45,6 +45,10 @@ public struct AppDetailOutput: Codable, Sendable, Equatable {
   public var summary: String
   public var capability: String
   public var license: String?
+  /// Space the app takes on this Mac, in bytes.
+  public var sizeOnDisk: Int64?
+  /// Full size on GitHub or Hugging Face (for a model, including weights not yet downloaded).
+  public var downloadSize: Int64?
   public var popularity: Int
   public var status: String
   public var statusMessage: String?
@@ -233,12 +237,13 @@ extension ApplicationServices {
   /// One short line per downloaded app for the launch prompt, capped like skills.
   func appPromptLines() -> [String] {
     appLibrary.apps.filter { $0.status == .ready }.prefix(30).map { app in
-      let summary =
-        app.metadata.summary.count > 160
-        ? String(app.metadata.summary.prefix(157)) + "…" : app.metadata.summary
+      // Names and summaries come from GitHub or Hugging Face: keep them to one plain line.
+      let name = AppMetadata.clean(app.name, limit: 80)
+      let summary = AppMetadata.clean(app.metadata.summary, limit: 160)
       let approval = app.runApproved ? "approved to run" : "not approved to run"
-      let shelves = categoryNames(app).joined(separator: " and ").lowercased()
-      return "\(app.name) (\(app.id), \(shelves), \(approval))"
+      let names = categoryNames(app)
+      let shelves = names.isEmpty ? "no category" : names.joined(separator: " and ").lowercased()
+      return "\(name) (\(app.id), \(shelves), \(approval))"
         + (summary.isEmpty ? "" : " — \(summary)")
     }
   }
@@ -284,7 +289,8 @@ extension ApplicationServices {
   func appDetail(_ app: InstalledApp) -> AppDetailOutput {
     let guidance: String
     switch (app.status, app.runApproved) {
-    case (.downloading, _): guidance = "Still downloading. Check again shortly."
+    case (.downloading, _):
+      guidance = "Still downloading. Call apps.get again in a minute to see when it is ready."
     case (.failed, _):
       guidance = "The download failed. The person can retry it in Apps, or call apps.add again."
     case (.ready, true):
@@ -301,7 +307,8 @@ extension ApplicationServices {
       name: app.name, app: app.id, source: app.reference.source.title,
       repository: app.reference.fullName, url: app.reference.webURL.absoluteString,
       summary: app.metadata.summary, capability: app.metadata.capability.rawValue,
-      license: app.metadata.license, popularity: app.metadata.popularity,
+      license: app.metadata.license, sizeOnDisk: app.sizeBytes,
+      downloadSize: app.metadata.downloadBytes, popularity: app.metadata.popularity,
       status: app.status.rawValue, statusMessage: app.statusMessage,
       folder: appLibrary.folder(of: app).path, runApproved: app.runApproved,
       setup: app.recipe?.setup ?? [], run: app.recipe?.run, notes: app.recipe?.notes ?? "",
@@ -340,11 +347,40 @@ extension ApplicationServices {
       })
   }
 
+  /// How long apps.add waits for a download before answering "still downloading".
+  nonisolated static let addWait: Duration = .seconds(20)
+
+  /// Starts the download and answers once it finishes, or after `addWait` with the app still
+  /// downloading, so a large repository never holds the agent's tool call open for minutes.
   func appAdd(link: String) async throws -> AppDetailOutput {
-    do {
-      return appDetail(try await appLibrary.add(link: link))
-    } catch let error as AppLibraryStore.AppError {
+    guard let reference = AppReference.parse(link) else {
+      throw ToolRegistryError.invalidInput(
+        AppLibraryStore.AppError.unrecognizedLink.localizedDescription)
+    }
+    let library = appLibrary
+    let download = Task { @MainActor in try await library.add(reference) }
+    let finished = await withTaskGroup(of: Result<InstalledApp, Error>?.self) { group in
+      group.addTask { await download.result }
+      group.addTask {
+        try? await Task.sleep(for: Self.addWait)
+        return nil
+      }
+      let first = await group.next() ?? nil
+      group.cancelAll()
+      return first
+    }
+    switch finished {
+    case .success(let app):
+      return appDetail(app)
+    case .failure(let error as AppLibraryStore.AppError):
       throw ToolRegistryError.invalidInput(error.localizedDescription)
+    case .failure(let error):
+      throw error
+    case nil:
+      guard let pending = appLibrary.app(id: reference.slug) else {
+        throw ToolRegistryError.invalidInput("\(reference.fullName) didn't start downloading.")
+      }
+      return appDetail(pending)
     }
   }
 
@@ -352,10 +388,11 @@ extension ApplicationServices {
     guard let app = appLibrary.app(named: name) else {
       throw ToolRegistryError.invalidInput(AppLibraryStore.AppError.unknownApp(name).localizedDescription)
     }
-    guard app.status == .ready else {
-      throw ToolRegistryError.invalidInput("\(app.name) isn't downloaded, so there is nothing to run.")
+    do {
+      try appLibrary.setRunApproved(true, for: app.id)
+    } catch let error as AppLibraryStore.AppError {
+      throw ToolRegistryError.invalidInput(error.localizedDescription)
     }
-    try appLibrary.setRunApproved(true, for: app.id)
     return appDetail(appLibrary.app(id: app.id) ?? app)
   }
 }

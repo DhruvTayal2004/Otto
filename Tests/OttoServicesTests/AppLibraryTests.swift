@@ -112,13 +112,13 @@ struct AppLibraryTests {
   @Test("Explore merges both sources and survives one being down")
   func exploreMerges() async throws {
     let client = AppCatalogClient(fetch: { url in
-      if url.host == "api.github.com" { throw AppCatalogError.rateLimited }
+      if url.host == "api.github.com" { throw AppCatalogError.rateLimited("GitHub") }
       return Data(#"[{"id":"o/m","likes":3,"tags":[]}]"#.utf8)
     })
     let results = try await client.explore(.trending)
     #expect(results.map(\.reference.fullName) == ["o/m"])
 
-    let down = AppCatalogClient(fetch: { _ in throw AppCatalogError.rateLimited })
+    let down = AppCatalogClient(fetch: { _ in throw AppCatalogError.rateLimited("GitHub") })
     await #expect(throws: AppCatalogError.self) { try await down.explore(.video) }
   }
 
@@ -176,10 +176,17 @@ struct AppLibraryTests {
 struct AppWorkspace {
   let root = FileManager.default.temporaryDirectory.appending(path: "otto-apps-\(UUID())")
 
-  static func cloner(files: [String: String], fail: Bool = false) -> AppRepositoryCloner {
+  static let firstCommit = String(repeating: "a", count: 40)
+
+  static func cloner(
+    files: [String: String], fail: Bool = false, commit: String = firstCommit
+  ) -> AppRepositoryCloner {
     AppRepositoryCloner { _, destination in
       if fail { throw AppCloneError.failed("fatal: repository not found") }
-      try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+      let git = destination.appending(path: ".git/refs/heads")
+      try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+      try Data("ref: refs/heads/main\n".utf8).write(to: destination.appending(path: ".git/HEAD"))
+      try Data("\(commit)\n".utf8).write(to: git.appending(path: "main"))
       for (name, text) in files {
         try Data(text.utf8).write(to: destination.appending(path: name))
       }
@@ -195,11 +202,16 @@ struct AppWorkspace {
     throw AppCatalogError.unavailable("test")
   })
 
-  func store(files: [String: String] = ["package.json": #"{"scripts":{"start":"node x"}}"#], fail: Bool = false)
-    -> AppLibraryStore
-  {
+  /// Approvals live outside the space in real use; here they get their own temporary folder.
+  var approvals: URL { root.appending(path: "approvals-outside-space") }
+
+  func store(
+    files: [String: String] = ["package.json": #"{"scripts":{"start":"node x"}}"#],
+    fail: Bool = false, commit: String = firstCommit
+  ) -> AppLibraryStore {
     AppLibraryStore(
-      workspacePath: root.path, catalog: Self.catalog, cloner: Self.cloner(files: files, fail: fail))
+      workspacePath: root.path, catalog: Self.catalog,
+      cloner: Self.cloner(files: files, fail: fail, commit: commit), approvalsDirectory: approvals)
   }
 
   func remove() { try? FileManager.default.removeItem(at: root) }
@@ -279,11 +291,12 @@ struct AppLibraryStoreTests {
     let store = workspace.store()
     let app = try await store.add(link: "acme/painter")
     let other = try await store.add(link: "acme/other")
-    try store.remove(app.id)
+    let freed = try await store.remove(app.id)
+    #expect(freed > 0)
     #expect(store.apps.map(\.id) == [other.id])
     #expect(!FileManager.default.fileExists(atPath: store.folder(of: app).path))
     #expect(FileManager.default.fileExists(atPath: store.folder(of: other).path))
-    #expect(throws: AppLibraryStore.AppError.self) { try store.remove(app.id) }
+    await #expect(throws: AppLibraryStore.AppError.self) { try await store.remove(app.id) }
   }
 
   @Test("Swapping keeps the old app when the new download fails")

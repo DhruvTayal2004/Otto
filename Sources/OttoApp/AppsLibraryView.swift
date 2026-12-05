@@ -18,6 +18,8 @@ struct AppsLibraryView: View {
   @State private var link = ""
   @State private var selectedID: String?
   @State private var error: String?
+  /// A short confirmation, such as how much space a delete freed.
+  @State private var notice: String?
   @State private var exploring = false
   @State private var approving: InstalledApp?
   @State private var removing: InstalledApp?
@@ -55,6 +57,13 @@ struct AppsLibraryView: View {
           if let error {
             Text(error).font(.ottoDisplay(12)).foregroundStyle(palette.red)
               .fixedSize(horizontal: false, vertical: true)
+          } else if let problem = library.persistenceError {
+            Text(problem).font(.ottoDisplay(12)).foregroundStyle(palette.amber)
+              .fixedSize(horizontal: false, vertical: true)
+          } else if let notice {
+            Label(notice, systemImage: "checkmark.circle").font(.ottoDisplay(12))
+              .foregroundStyle(palette.cyan)
+              .accessibilityIdentifier("apps.notice")
           }
           switch mode {
           case .library: libraryList
@@ -83,20 +92,19 @@ struct AppsLibraryView: View {
       Button("Cancel", role: .cancel) {}
     } message: {
       Text(
-        "This is third-party code from \(approving?.reference.fullName ?? "the internet"). Agents will be able to install its dependencies and run it on this Mac with your permissions. Only allow apps you trust."
+        "This is third-party code from \(approving?.reference.fullName ?? "the internet"). Agents will be told they may install its dependencies and run it on this Mac with your permissions. Only allow apps you trust."
       )
     }
     .confirmationDialog(
-      "Remove \(removing?.name ?? "this app")?", isPresented: present($removing),
+      "Delete \(removing?.name ?? "this app")?", isPresented: present($removing),
       titleVisibility: .visible
     ) {
-      Button("Remove and delete its folder", role: .destructive) {
-        if let app = removing {
-          attempt { try library.remove(app.id) }
-          if selectedID == app.id { selectedID = nil }
-        }
+      Button("Delete app and its files", role: .destructive) {
+        if let app = removing { delete(app) }
       }
       Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(deleteMessage(removing))
     }
     .confirmationDialog(
       "Swap in \(swapping?.candidate.metadata.displayName ?? "the suggestion")?",
@@ -107,7 +115,9 @@ struct AppsLibraryView: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("The old app stays until the new one has downloaded. The new one starts unapproved.")
+      Text(
+        "The old app stays until the new one has downloaded. Then the old app's folder is deleted, including anything it downloaded or made, and the new one takes over its categories. The new one starts unapproved."
+      )
     }
     .alert(namingTitle, isPresented: present($naming)) {
       TextField("Category name", text: $categoryName)
@@ -139,9 +149,16 @@ struct AppsLibraryView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Apps").font(.ottoDisplay(26).weight(.semibold))
         Text(
-          "Open-source tools and models from GitHub and Hugging Face. Each downloads into its own folder, and nothing runs until you approve it."
+          "Open-source tools and models from GitHub and Hugging Face. Each downloads into its own folder, and agents are told not to run one until you approve it."
         )
         .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
+        if !library.apps.isEmpty {
+          Text(
+            "\(library.apps.count) \(library.apps.count == 1 ? "app" : "apps") · \(bytes(library.totalBytes)) on this Mac"
+          )
+          .font(.ottoDisplay(12).weight(.medium)).foregroundStyle(palette.paper.opacity(0.85))
+          .accessibilityIdentifier("apps.storage")
+        }
       }
       Spacer()
       HStack(spacing: 4) {
@@ -282,6 +299,11 @@ struct AppsLibraryView: View {
       .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
     .buttonStyle(.plain)
+    .contextMenu {
+      Button("Show details") { selectedID = app.id }
+      Button("Delete…", role: .destructive) { removing = app }
+        .disabled(library.inProgress.contains(app.id))
+    }
     .help("\(app.reference.fullName) · \(status(app).0)")
     .accessibilityLabel("\(app.name), \(status(app).0)")
     .accessibilityIdentifier("apps.tile.\(app.id)")
@@ -388,6 +410,7 @@ struct AppsLibraryView: View {
         }
         facts(app)
         statusLabel(app)
+        sizes(app)
         if let message = app.statusMessage {
           Text(message).font(.ottoDisplay(12)).foregroundStyle(palette.red)
             .fixedSize(horizontal: false, vertical: true)
@@ -435,22 +458,94 @@ struct AppsLibraryView: View {
               perform { _ = try await library.add(app.reference, metadata: app.metadata) }
             }
           }
+        }
+        section("Delete") {
           Button {
             removing = app
           } label: {
-            Text("Remove").font(.ottoDisplay(12.5)).foregroundStyle(palette.red)
+            Label("Delete app", systemImage: "trash").font(.ottoDisplay(12.5).weight(.medium))
+              .foregroundStyle(palette.red)
+              .padding(.horizontal, 12).padding(.vertical, 6)
+              .background(palette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
           }
           .buttonStyle(.plain)
           .disabled(library.inProgress.contains(app.id))
-          .accessibilityIdentifier("apps.remove")
+          .accessibilityIdentifier("apps.delete")
+          Text(
+            "Deletes its folder and everything in it\((app.sizeBytes ?? 0) > 0 ? ", freeing \(bytes(app.sizeBytes ?? 0))" : ""), plus its approval and categories."
+          )
+          .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+          .fixedSize(horizontal: false, vertical: true)
         }
       }
       .padding(20)
     }
     .scrollIndicators(.hidden)
+    .task(id: app.id) {
+      if app.metadata.downloadBytes == nil, app.status == .ready {
+        await library.refreshDetails(app.id)
+      }
+    }
     .background(palette.paneSurface)
     .overlay(alignment: .leading) {
       Rectangle().fill(palette.paper.opacity(0.08)).frame(width: 1)
+    }
+  }
+
+  /// What the app takes on this Mac now, and how big it is in full where that differs (a model's
+  /// weights are left on Hugging Face until someone fetches them).
+  @ViewBuilder private func sizes(_ app: InstalledApp) -> some View {
+    let onDisk = app.sizeBytes ?? 0
+    let full = app.metadata.downloadBytes ?? 0
+    let isModel = app.reference.source == .huggingFace && app.reference.kind == .model
+    section("Size") {
+      HStack(alignment: .firstTextBaseline, spacing: 24) {
+        sizeFact(
+          app.status == .downloading ? "Downloading…" : onDisk > 0 ? bytes(onDisk) : "—",
+          label: "On this Mac")
+        if full > 0 {
+          sizeFact(bytes(full), label: isModel ? "Full model with weights" : "On \(app.reference.source.title)")
+        }
+      }
+      if isModel, full > onDisk, app.status == .ready {
+        Text(
+          "The weights aren't downloaded yet. Fetching them (git lfs pull) takes about \(bytes(full - onDisk)) more."
+        )
+        .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private func sizeFact(_ value: String, label: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(value).font(.ottoDisplay(16).weight(.semibold).monospacedDigit())
+      Text(label).font(.ottoDisplay(11)).foregroundStyle(palette.muted)
+    }
+  }
+
+  private func bytes(_ count: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+  }
+
+  private func deleteMessage(_ app: InstalledApp?) -> String {
+    guard let app else { return "" }
+    let size = (app.sizeBytes ?? 0) > 0 ? " (\(bytes(app.sizeBytes ?? 0)))" : ""
+    return
+      "This deletes its folder\(size): the code and anything it downloaded or made since, plus its run approval and categories. Nothing else in Otto changes. You can add it again later."
+  }
+
+  /// Deletes an app, closes its details and says how much space came back.
+  private func delete(_ app: InstalledApp) {
+    Task {
+      do {
+        let freed = try await library.remove(app.id)
+        if selectedID == app.id { selectedID = nil }
+        error = nil
+        notice = freed > 0 ? "Deleted \(app.name) and freed \(bytes(freed))." : "Deleted \(app.name)."
+      } catch {
+        self.error = error.localizedDescription
+      }
     }
   }
 
@@ -460,7 +555,7 @@ struct AppsLibraryView: View {
         app.reference.source.title,
         app.metadata.popularity > 0
           ? "\(app.metadata.popularity.formatted()) \(popularityNoun(app.reference.source))" : nil,
-        app.metadata.license, app.sizeBytes.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil },
+        app.metadata.license,
       ].compactMap { $0 }
     return Text(items.joined(separator: " · ")).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
   }
@@ -481,7 +576,7 @@ struct AppsLibraryView: View {
       Text(
         app.runApproved
           ? "Bots, sessions and automations can set it up and run it, using the commands below."
-          : "Downloaded only. Agents can read its files and see it in apps.list, but won't run anything from it until you turn this on."
+          : "Downloaded only. Agents can read its files and see it in apps.list, and are told not to run anything from it until you turn this on."
       )
       .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
       .fixedSize(horizontal: false, vertical: true)
@@ -584,7 +679,7 @@ struct AppsLibraryView: View {
       Text("Nothing to show yet. Refresh to look again.")
         .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
     } else {
-      Text("Most-starred new GitHub repositories and Hugging Face's trending models.")
+      Text("Trending on GitHub and Hugging Face. If one of them doesn't answer, only the other's picks show.")
         .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
       LazyVStack(spacing: 0) {
         ForEach(candidates) { candidate in
@@ -614,6 +709,7 @@ struct AppsLibraryView: View {
           badge(
             "\(candidate.metadata.popularity.formatted()) \(popularityNoun(candidate.reference.source))"
           )
+          if let size = candidate.metadata.downloadBytes, size > 0 { badge(bytes(size)) }
         }
       }
       Spacer(minLength: 12)

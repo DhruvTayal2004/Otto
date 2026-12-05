@@ -23,13 +23,13 @@ public enum AppExploreCategory: String, Codable, CaseIterable, Identifiable, Sen
 public enum AppCatalogError: Error, LocalizedError, Equatable {
   case unavailable(String)
   case notFound(String)
-  case rateLimited
+  case rateLimited(String)
 
   public var errorDescription: String? {
     switch self {
     case .unavailable(let host): "Couldn't reach \(host). Check the connection and try again."
     case .notFound(let name): "\(name) wasn't found. Check the link."
-    case .rateLimited: "GitHub is limiting requests for now. Try again in a few minutes."
+    case .rateLimited(let host): "\(host) is limiting requests for now. Try again in a few minutes."
     }
   }
 }
@@ -55,7 +55,9 @@ public struct AppCatalogClient: Sendable {
       return try Self.parseGitHubRepository(await fetch(url))
     case .huggingFace:
       let kind = reference.kind == .space ? "spaces" : "models"
-      let url = URL(string: "https://huggingface.co/api/\(kind)/\(reference.fullName)")!
+      // blobs=true adds each file's size, so the full download size is known before anyone
+      // fetches the weights.
+      let url = URL(string: "https://huggingface.co/api/\(kind)/\(reference.fullName)?blobs=true")!
       return try Self.parseHuggingFaceItem(await fetch(url), reference: reference)
     }
   }
@@ -119,13 +121,16 @@ public struct AppCatalogClient: Sendable {
   static func gitHubMetadata(_ item: [String: Any]) -> AppMetadata {
     let topics = (item["topics"] as? [String] ?? []).prefix(20).map { String($0.prefix(50)) }
     let license = (item["license"] as? [String: Any])?["spdx_id"] as? String
+    // GitHub reports a repository's size in kilobytes.
+    let kilobytes = (item["size"] as? Int).map { Int64(max($0, 0)) }
     return AppMetadata(
-      displayName: String((item["name"] as? String ?? "").prefix(100)),
-      summary: String((item["description"] as? String ?? "").prefix(500)),
+      displayName: AppMetadata.clean(item["name"] as? String ?? "", limit: 100),
+      summary: AppMetadata.clean(item["description"] as? String ?? "", limit: 500),
       popularity: item["stargazers_count"] as? Int ?? 0,
       license: license == "NOASSERTION" ? nil : license,
       topics: Array(topics),
-      capability: AppCapability.infer(pipelineTag: nil, topics: Array(topics)))
+      capability: AppCapability.infer(pipelineTag: nil, topics: Array(topics)),
+      downloadBytes: kilobytes.map { $0 * 1024 })
   }
 
   public static func parseGitHubRepository(_ data: Data) throws -> AppMetadata {
@@ -157,10 +162,18 @@ public struct AppCatalogClient: Sendable {
         (item["library_name"] as? String).map { "for \($0)" }]
       .compactMap { $0 }.joined(separator: " ")
     let topics = tags.filter { !$0.contains(":") }
+    let siblings = (item["siblings"] as? [[String: Any]] ?? []).compactMap { $0["size"] as? Int }
+    // The current files' sizes are what a download takes; usedStorage also counts every past
+    // revision, so it is only a fallback.
+    let bytes =
+      siblings.isEmpty
+      ? (item["usedStorage"] as? Int).map(Int64.init)
+      : siblings.reduce(Int64(0)) { $0 + Int64(max($1, 0)) }
     return AppMetadata(
-      displayName: reference.name, summary: String(summary.prefix(500)),
+      displayName: reference.name, summary: AppMetadata.clean(summary, limit: 500),
       popularity: item["likes"] as? Int ?? 0, license: license, topics: Array(topics),
-      capability: AppCapability.infer(pipelineTag: pipeline, topics: Array(topics)))
+      capability: AppCapability.infer(pipelineTag: pipeline, topics: Array(topics)),
+      downloadBytes: bytes)
   }
 
   public static func parseHuggingFaceItem(_ data: Data, reference: AppReference) throws
@@ -206,7 +219,7 @@ public struct AppCatalogClient: Sendable {
     switch http.statusCode {
     case 200: break
     case 404, 401: throw AppCatalogError.notFound(url.lastPathComponent)
-    case 403, 429: throw AppCatalogError.rateLimited
+    case 403, 429: throw AppCatalogError.rateLimited(host == "api.github.com" ? "GitHub" : "Hugging Face")
     default: throw AppCatalogError.unavailable(host)
     }
     guard data.count <= maxResponseBytes else { throw AppCatalogError.unavailable(host) }

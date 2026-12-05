@@ -24,6 +24,11 @@ public enum AppCapability: String, Codable, CaseIterable, Identifiable, Sendable
   case voice
   case tool
 
+  /// A capability added by a newer Otto reads as a general tool rather than failing the file.
+  public init(from decoder: Decoder) throws {
+    self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .tool
+  }
+
   public var id: String { rawValue }
   public var title: String {
     switch self {
@@ -162,7 +167,7 @@ public struct AppReference: Codable, Equatable, Hashable, Sendable {
     if !input.contains("://") {
       let parts = input.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
       if parts.count == 2, !parts[0].contains(".") {
-        return make(.github, .repository, parts[0], parts[1])
+        return make(.github, .repository, parts[0], stripGit(parts[1]))
       }
       input = "https://" + input
     }
@@ -218,10 +223,13 @@ public struct AppMetadata: Codable, Equatable, Sendable {
   public var license: String?
   public var topics: [String]
   public var capability: AppCapability
+  /// How big the repository is on its host, everything included: for a Hugging Face model that
+  /// is the full set of weights, which Otto does not download until asked. Nil when unknown.
+  public var downloadBytes: Int64?
 
   public init(
     displayName: String, summary: String = "", popularity: Int = 0, license: String? = nil,
-    topics: [String] = [], capability: AppCapability = .tool
+    topics: [String] = [], capability: AppCapability = .tool, downloadBytes: Int64? = nil
   ) {
     self.displayName = displayName
     self.summary = summary
@@ -229,6 +237,17 @@ public struct AppMetadata: Codable, Equatable, Sendable {
     self.license = license
     self.topics = topics
     self.capability = capability
+    self.downloadBytes = downloadBytes
+  }
+
+  /// Text from a repository host is untrusted: one line, no control characters, capped.
+  public static func clean(_ text: String, limit: Int) -> String {
+    let flat = text.unicodeScalars.map { scalar -> Character in
+      CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar)
+        ? " " : Character(scalar)
+    }
+    let collapsed = String(flat).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return String(collapsed.prefix(limit))
   }
 }
 
@@ -237,6 +256,10 @@ public struct AppMetadata: Codable, Equatable, Sendable {
 public struct AppRunRecipe: Codable, Equatable, Sendable {
   public enum Kind: String, Codable, Sendable {
     case node, python, docker, rust, go, make, huggingFaceModel, unknown
+
+    public init(from decoder: Decoder) throws {
+      self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
   }
 
   public var kind: Kind
@@ -257,6 +280,10 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
     capability: AppCapability = .tool
   ) -> AppRunRecipe {
     let lower = Set(files.map { $0.lowercased() })
+    let entry = ["app.py", "main.py", "run.py", "server.py", "webui.py"].first(where: lower.contains)
+    let isPython =
+      lower.contains("requirements.txt") || lower.contains("pyproject.toml")
+      || lower.contains("setup.py")
     if lower.contains("package.json") {
       let scripts =
         packageJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?[
@@ -264,14 +291,14 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
       let run =
         scripts["start"] != nil
         ? "npm start" : scripts["dev"] != nil ? "npm run dev" : nil
-      return AppRunRecipe(
-        kind: .node, setup: ["npm install"], run: run,
-        notes: run == nil ? "No start script; see the README." : "")
+      // A Python app with a small package.json for its web assets is still a Python app.
+      if run != nil || !(isPython && entry != nil) {
+        return AppRunRecipe(
+          kind: .node, setup: ["npm install"], run: run,
+          notes: run == nil ? "No start script; see the README." : "")
+      }
     }
-    let entry = ["app.py", "main.py", "run.py", "server.py", "webui.py"].first(where: lower.contains)
-    if lower.contains("requirements.txt") || lower.contains("pyproject.toml")
-      || lower.contains("setup.py")
-    {
+    if isPython {
       let install =
         lower.contains("requirements.txt")
         ? ".venv/bin/pip install -r requirements.txt" : ".venv/bin/pip install -e ."
@@ -309,6 +336,10 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
 }
 
 public enum AppInstallStatus: String, Codable, Sendable {
+  public init(from decoder: Decoder) throws {
+    self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .failed
+  }
+
   /// Being downloaded into its folder.
   case downloading
   /// Downloaded. Nothing from it has run.
@@ -382,11 +413,14 @@ public struct AppReplacement: Codable, Equatable, Identifiable, Sendable {
     let installedSlugs = Set(installed.map(\.id))
     return installed.compactMap { app in
       guard app.metadata.capability != .tool else { return nil }
-      let floor = max(app.metadata.popularity * 2, app.metadata.popularity + 100)
+      let popularity = min(max(app.metadata.popularity, 0), Int.max / 4)
+      let floor = max(popularity * 2, popularity + 100)
       let best =
         trending
         .filter {
           $0.metadata.capability == app.metadata.capability && !installedSlugs.contains($0.id)
+            // Stars and likes aren't comparable, so only like is weighed against like.
+            && $0.reference.source == app.reference.source
             && $0.metadata.popularity >= floor
         }
         .max { $0.metadata.popularity < $1.metadata.popularity }

@@ -4,8 +4,12 @@ import Foundation
 /// The apps in this space: GitHub and Hugging Face repositories, each downloaded into its own
 /// folder under `.otto/apps/<slug>/repo`. Stored with the space, so each space has its own.
 ///
-/// Adding an app downloads it and works out how it would run. Nothing from it runs until the
-/// person approves it (`setRunApproved`), and Otto itself never runs it.
+/// Adding an app downloads it and works out how it would run. Agents are told not to run it
+/// until the person approves it (`setRunApproved`), and Otto itself never runs it.
+///
+/// Approvals are kept outside the space, in Otto's Application Support folder, and tied to the
+/// downloaded commit: a copied or edited `apps.json` cannot approve anything, and run commands are
+/// worked out again from the files each time the library loads.
 @MainActor
 public final class AppLibraryStore: ObservableObject {
   private struct State: Codable {
@@ -14,6 +18,28 @@ public final class AppLibraryStore: ObservableObject {
     /// The person's own categories. Built-in ones are not stored. Optional so files written
     /// before categories existed still decode.
     var categories: [AppCategory]?
+
+    init() {}
+
+    /// One unreadable app (say, written by a newer Otto) is skipped; the rest still load.
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      schemaVersion = (try? container.decode(Int.self, forKey: .schemaVersion)) ?? 1
+      apps = (try container.decodeIfPresent([Lossy<InstalledApp>].self, forKey: .apps) ?? [])
+        .compactMap(\.value)
+      categories = try? container.decodeIfPresent([AppCategory].self, forKey: .categories)
+    }
+  }
+
+  private struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+  }
+
+  /// One approval: when it was given, and for which downloaded commit.
+  private struct Approval: Codable {
+    var commit: String?
+    var approvedAt: Date
   }
 
   public enum AppError: Error, LocalizedError, Equatable {
@@ -27,6 +53,9 @@ public final class AppLibraryStore: ObservableObject {
     case duplicateCategory(String)
     case unknownCategory(String)
     case builtInCategory(String)
+    case slugConflict(String)
+    case notDownloaded(String)
+    case notEnoughSpace(String)
 
     public var errorDescription: String? {
       switch self {
@@ -42,6 +71,11 @@ public final class AppLibraryStore: ObservableObject {
       case .duplicateCategory(let name): "There is already a category called \"\(name)\"."
       case .unknownCategory(let name): "There is no category called \"\(name)\"."
       case .builtInCategory(let name): "\(name) is built in, so it can't be renamed or deleted."
+      case .slugConflict(let other):
+        "Otto can't add this: its folder name clashes with \(other), which is already in your apps."
+      case .notDownloaded(let name): "\(name) isn't downloaded, so there is nothing to approve."
+      case .notEnoughSpace(let needed):
+        "There isn't enough free space. Free up at least \(needed) and try again."
       }
     }
   }
@@ -55,35 +89,93 @@ public final class AppLibraryStore: ObservableObject {
 
   public let root: URL
   private let fileURL: URL
+  private let approvalsURL: URL
   private let fileManager: FileManager
   private let catalog: AppCatalogClient
   private let cloner: AppRepositoryCloner
+  private var approvals: [String: Approval] = [:]
 
+  /// Space kept free beyond the download itself, so adding an app never fills the disk.
+  public nonisolated static let spareBytes: Int64 = 1_000_000_000
+
+  /// - Parameter approvalsDirectory: where approvals live, outside the space. Defaults to
+  ///   `~/Library/Application Support/Otto/AppApprovals`.
   public init(
     workspacePath: String, catalog: AppCatalogClient = AppCatalogClient(),
-    cloner: AppRepositoryCloner = AppRepositoryCloner(), fileManager: FileManager = .default
+    cloner: AppRepositoryCloner = AppRepositoryCloner(), approvalsDirectory: URL? = nil,
+    fileManager: FileManager = .default
   ) {
     self.fileManager = fileManager
     self.catalog = catalog
     self.cloner = cloner
     root = URL(fileURLWithPath: workspacePath).appending(path: ".otto/apps", directoryHint: .isDirectory)
     fileURL = root.appending(path: "apps.json")
+    let directory =
+      approvalsDirectory
+      ?? (fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+      .appending(path: "Otto/AppApprovals", directoryHint: .isDirectory)
+    approvalsURL = directory.appending(path: "\(Self.spaceKey(root.path)).json")
+    approvals =
+      (try? WorkspaceJSONFile.load(
+        [String: Approval].self, from: approvalsURL, fileManager: fileManager)) ?? [:]
+    load()
+  }
+
+  private func load() {
+    let saved: State?
     do {
-      if var saved = try WorkspaceJSONFile.load(State.self, from: fileURL, fileManager: fileManager)
-      {
-        // A download cut off when Otto quit is not half-installed; say so and offer a retry.
-        for index in saved.apps.indices where saved.apps[index].status == .downloading {
-          saved.apps[index].status = .failed
-          saved.apps[index].statusMessage = "The download was interrupted. Try again."
-        }
-        state = saved
-      }
+      saved = try WorkspaceJSONFile.load(State.self, from: fileURL, fileManager: fileManager)
     } catch {
-      persistenceError = error.localizedDescription
+      // Never overwrite a file Otto can't read: keep it beside the new one and start empty.
+      let aside = fileURL.deletingLastPathComponent().appending(
+        path: "apps.json.unreadable-\(Int(Date().timeIntervalSince1970))")
+      try? fileManager.moveItem(at: fileURL, to: aside)
+      persistenceError =
+        "Otto couldn't read the saved apps list, so it kept a copy at \(aside.lastPathComponent) and started a new one."
+      return
     }
+    guard var saved else { return }
+    for index in saved.apps.indices {
+      var app = saved.apps[index]
+      // A download cut off when Otto quit is not half-installed; say so and offer a retry.
+      if app.status == .downloading {
+        app.status = .failed
+        app.statusMessage = "The download was interrupted. Try again."
+      }
+      // Run commands come from the files, never from the saved list.
+      app.recipe =
+        app.status == .ready
+        ? Self.recipe(
+          reference: app.reference, folder: folder(of: app), capability: app.metadata.capability)
+        : nil
+      app.runApproved = false
+      app.approvedAt = nil
+      if app.status == .ready, let approval = approvals[app.id],
+        approval.commit == nil || approval.commit == Self.headCommit(of: folder(of: app))
+      {
+        app.runApproved = true
+        app.approvedAt = approval.approvedAt
+      }
+      saved.apps[index] = app
+    }
+    state = saved
+  }
+
+  /// A short stable name for this space's approvals file.
+  nonisolated static func spaceKey(_ path: String) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in path.utf8 {
+      hash ^= UInt64(byte)
+      hash = hash &* 0x0000_0100_0000_01b3
+    }
+    return String(hash, radix: 16)
   }
 
   public var apps: [InstalledApp] { state.apps.sorted { $0.addedAt > $1.addedAt } }
+
+  /// Space all apps take on this Mac.
+  public var totalBytes: Int64 { state.apps.reduce(0) { $0 + max($1.sizeBytes ?? 0, 0) } }
 
   // MARK: Categories
 
@@ -195,7 +287,11 @@ public final class AppLibraryStore: ObservableObject {
       path: "repo", directoryHint: .isDirectory)
   }
 
-  public func isInstalled(_ reference: AppReference) -> Bool { app(id: reference.slug) != nil }
+  /// True once an app is downloaded or downloading. A failed one can be added again.
+  public func isInstalled(_ reference: AppReference) -> Bool {
+    guard let app = app(id: reference.slug) else { return false }
+    return app.status != .failed
+  }
 
   // MARK: Adding
 
@@ -212,6 +308,10 @@ public final class AppLibraryStore: ObservableObject {
     -> InstalledApp
   {
     if let existing = app(id: reference.slug) {
+      // Different repositories can share a folder name (my_repo and my-repo); never mix them.
+      guard Self.sameRepository(existing.reference, reference) else {
+        throw AppError.slugConflict(existing.reference.fullName)
+      }
       guard existing.status == .failed else { throw AppError.alreadyAdded(existing.name) }
     }
     guard !inProgress.contains(reference.slug) else { throw AppError.busy(reference.fullName) }
@@ -223,6 +323,12 @@ public final class AppLibraryStore: ObservableObject {
       // The host may be rate limiting; the download itself does not need these facts.
       if let fetched = try? await catalog.metadata(for: reference) { metadata = fetched }
     }
+    let needed =
+      Self.spareBytes + (reference.source == .github ? max(metadata.downloadBytes ?? 0, 0) : 0)
+    if let free = freeBytes(), free < needed {
+      throw AppError.notEnoughSpace(
+        ByteCountFormatter.string(fromByteCount: needed - free, countStyle: .file))
+    }
     var app =
       app(id: reference.slug)
       ?? InstalledApp(reference: reference, metadata: metadata)
@@ -233,47 +339,78 @@ public final class AppLibraryStore: ObservableObject {
     // New files mean a new decision: an approval never carries over to a fresh download.
     app.runApproved = false
     app.approvedAt = nil
+    app.recipe = nil
+    app.sizeBytes = nil
     app.updatedAt = .now
+    try forgetApproval(app.id)
     try upsert(app)
 
     let destination = root.appending(path: reference.slug, directoryHint: .isDirectory)
       .appending(path: "repo", directoryHint: .isDirectory)
+    let outcome: (status: AppInstallStatus, message: String?, recipe: AppRunRecipe?, size: Int64?)
     do {
-      try safeRemove(destination.deletingLastPathComponent())
+      try await removeFolder(destination.deletingLastPathComponent())
       try fileManager.createDirectory(
         at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
       try await cloner(reference.cloneURL, into: destination)
-      app.recipe = detectRecipe(reference: reference, folder: destination, capability: metadata.capability)
-      app.sizeBytes = folderSize(destination)
-      app.status = .ready
+      let capability = metadata.capability
+      let measured = await Task.detached(priority: .utility) {
+        (
+          Self.recipe(reference: reference, folder: destination, capability: capability),
+          Self.folderSize(destination)
+        )
+      }.value
+      outcome = (.ready, nil, measured.0, measured.1)
     } catch {
-      app.status = .failed
-      app.statusMessage = error.localizedDescription
+      outcome = (.failed, error.localizedDescription, nil, nil)
     }
-    app.updatedAt = .now
-    try upsert(app)
-    return app
+    // Read the app again: the person may have changed its categories while it downloaded.
+    var finished = self.app(id: reference.slug) ?? app
+    finished.status = outcome.status
+    finished.statusMessage = outcome.message
+    finished.recipe = outcome.recipe
+    finished.sizeBytes = outcome.size
+    finished.updatedAt = .now
+    try upsert(finished)
+    return finished
   }
 
   // MARK: Managing
 
-  /// Lets agents run an app's setup and start commands, or takes that back.
+  /// Lets agents run an app's setup and start commands, or takes that back. The approval is for
+  /// the commit that is downloaded now; a new download needs a new approval.
   public func setRunApproved(_ approved: Bool, for id: String) throws {
     guard var app = app(id: id) else { throw AppError.unknownApp(id) }
+    if approved {
+      guard app.status == .ready else { throw AppError.notDownloaded(app.name) }
+      let now = Date()
+      var next = approvals
+      next[id] = Approval(commit: Self.headCommit(of: folder(of: app)), approvedAt: now)
+      try saveApprovals(next)
+      app.approvedAt = now
+    } else {
+      try forgetApproval(id)
+      app.approvedAt = nil
+    }
     app.runApproved = approved
-    app.approvedAt = approved ? .now : nil
     app.updatedAt = .now
     try upsert(app)
   }
 
-  /// Removes an app and deletes its folder.
-  public func remove(_ id: String) throws {
+  /// Deletes an app and everything Otto keeps for it: its folder (the code and anything it
+  /// downloaded since), its approval and its place in categories. Returns the space freed.
+  @discardableResult
+  public func remove(_ id: String) async throws -> Int64 {
     guard let app = app(id: id) else { throw AppError.unknownApp(id) }
     guard !inProgress.contains(id) else { throw AppError.busy(app.name) }
-    try safeRemove(root.appending(path: app.id, directoryHint: .isDirectory))
+    let folder = root.appending(path: app.id, directoryHint: .isDirectory)
+    let freed = await Task.detached(priority: .utility) { Self.folderSize(folder) }.value
+    try await removeFolder(folder)
+    try forgetApproval(id)
     var next = state
     next.apps.removeAll { $0.id == id }
     try save(next)
+    return freed
   }
 
   /// Adds `replacement.candidate`, and removes the old app only once the new one downloaded.
@@ -288,8 +425,20 @@ public final class AppLibraryStore: ObservableObject {
       added.categoryIDs = oldCategories
       try upsert(added)
     }
-    try remove(replacement.installed)
+    try await remove(replacement.installed)
     return added
+  }
+
+  /// Fetches an app's facts again (for example its full download size, for apps added before
+  /// Otto showed it). Categories, approval and files are untouched. Quietly does nothing offline.
+  public func refreshDetails(_ id: String) async {
+    guard let app = app(id: id), app.status == .ready,
+      let fetched = try? await catalog.metadata(for: app.reference),
+      var current = self.app(id: id)
+    else { return }
+    current.categoryIDs = categoryIDs(of: current)
+    current.metadata = fetched
+    try? upsert(current)
   }
 
   // MARK: Exploring
@@ -310,10 +459,15 @@ public final class AppLibraryStore: ObservableObject {
 
   // MARK: Files
 
-  private func detectRecipe(reference: AppReference, folder: URL, capability: AppCapability)
-    -> AppRunRecipe
-  {
-    let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+  nonisolated static func sameRepository(_ a: AppReference, _ b: AppReference) -> Bool {
+    a.source == b.source && a.kind == b.kind
+      && a.fullName.caseInsensitiveCompare(b.fullName) == .orderedSame
+  }
+
+  nonisolated static func recipe(
+    reference: AppReference, folder: URL, capability: AppCapability
+  ) -> AppRunRecipe {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
     let packageURL = folder.appending(path: "package.json")
     var packageJSON: Data?
     // Symlinks were written as plain files, so this only ever reads inside the folder.
@@ -324,9 +478,9 @@ public final class AppLibraryStore: ObservableObject {
       reference: reference, files: Set(names), packageJSON: packageJSON, capability: capability)
   }
 
-  private func folderSize(_ folder: URL) -> Int64 {
+  nonisolated static func folderSize(_ folder: URL) -> Int64 {
     guard
-      let walker = fileManager.enumerator(
+      let walker = FileManager.default.enumerator(
         at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
     else { return 0 }
     var total: Int64 = 0
@@ -337,15 +491,62 @@ public final class AppLibraryStore: ObservableObject {
     return total
   }
 
-  /// Deletes `folder` only when it sits directly inside the apps folder.
-  private func safeRemove(_ folder: URL) throws {
+  /// The commit a clone is at, read from `.git` without running git.
+  nonisolated static func headCommit(of folder: URL) -> String? {
+    let git = folder.appending(path: ".git", directoryHint: .isDirectory)
+    func read(_ path: String) -> String? {
+      guard let data = try? Data(contentsOf: git.appending(path: path)), data.count < 100_000
+      else { return nil }
+      return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func isHash(_ text: String) -> Bool {
+      (text.count == 40 || text.count == 64) && text.allSatisfy(\.isHexDigit)
+    }
+    guard let head = read("HEAD") else { return nil }
+    guard head.hasPrefix("ref: ") else { return isHash(head) ? head : nil }
+    let ref = String(head.dropFirst(5))
+    guard ref.hasPrefix("refs/"), !ref.contains("..") else { return nil }
+    if let direct = read(ref), isHash(direct) { return direct }
+    for line in (read("packed-refs") ?? "").split(separator: "\n") {
+      let parts = line.split(separator: " ")
+      if parts.count == 2, parts[1] == ref, isHash(String(parts[0])) { return String(parts[0]) }
+    }
+    return nil
+  }
+
+  private func freeBytes() -> Int64? {
+    var probe = root
+    while !fileManager.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+      probe = probe.deletingLastPathComponent()
+    }
+    return (try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+      .volumeAvailableCapacityForImportantUsage
+  }
+
+  /// Deletes `folder` only when it sits directly inside the apps folder. The deleting happens off
+  /// the main thread, since a folder can hold gigabytes of weights.
+  private func removeFolder(_ folder: URL) async throws {
     let candidate = folder.standardizedFileURL.resolvingSymlinksInPath()
     let base = root.standardizedFileURL.resolvingSymlinksInPath()
     guard candidate.deletingLastPathComponent().path == base.path,
       AppReference.validPart(candidate.lastPathComponent)
     else { throw AppError.unsafePath }
-    guard fileManager.fileExists(atPath: candidate.path) else { return }
-    try fileManager.removeItem(at: candidate)
+    try await Task.detached(priority: .utility) {
+      guard FileManager.default.fileExists(atPath: candidate.path) else { return }
+      try FileManager.default.removeItem(at: candidate)
+    }.value
+  }
+
+  private func forgetApproval(_ id: String) throws {
+    guard approvals[id] != nil else { return }
+    var next = approvals
+    next[id] = nil
+    try saveApprovals(next)
+  }
+
+  private func saveApprovals(_ next: [String: Approval]) throws {
+    try WorkspaceJSONFile.save(next, to: approvalsURL, fileManager: fileManager)
+    approvals = next
   }
 
   private func upsert(_ app: InstalledApp) throws {
