@@ -43,6 +43,7 @@ struct BrowserBody: View {
   @State private var agentAuraVisible = false
   @State private var agentAuraDismissTask: Task<Void, Never>?
   @State private var browserActivities: [BrowserActivityEntry] = []
+  @State private var downloadToast: OttoStatusToast?
   /// Keep the active page and one recently-used page alive. Additional tabs retain their model
   /// state but release WebKit processes until selected again.
   @State private var warmTabIDs: [UUID] = []
@@ -79,6 +80,22 @@ struct BrowserBody: View {
         else { return }
         openLinkInNewTab(request.url)
       }
+      .onReceive(NotificationCenter.default.publisher(for: BrowserDownloadNotice.name)) {
+        guard let notice = BrowserDownloadNotice(notification: $0), notice.nodeID == node.id
+        else { return }
+        downloadToast =
+          switch notice.phase {
+          case .started:
+            OttoStatusToast(kind: .info, title: "Downloading \(notice.fileName)…")
+          case .finished:
+            OttoStatusToast(
+              kind: .success, title: "Downloaded \(notice.fileName)", detail: notice.detail)
+          case .failed:
+            OttoStatusToast(
+              kind: .error, title: "Couldn't download \(notice.fileName)", detail: notice.detail)
+          }
+      }
+      .ottoStatusToast($downloadToast)
       .onChange(of: sessionValue.tabs.map(\.id)) { _, tabIDs in
         let valid = Set(tabIDs)
         warmTabIDs.removeAll { !valid.contains($0) }
@@ -1041,6 +1058,7 @@ struct BrowserWebView: NSViewRepresentable {
     let popupWindows = BrowserPopupWindows()
     var externalNavigation = BrowserExternalNavigation()
     private var appHandoffPending = false
+    lazy var downloads = BrowserDownloadCoordinator(nodeID: nodeID)
 
     init(
       nodeID: UUID,
@@ -1337,7 +1355,35 @@ struct BrowserWebView: NSViewRepresentable {
         publish(webView, navigation: nil, isTerminal: true)
         return
       }
-      decisionHandler(.allow)
+      // A link with a download attribute (or a page's own "save as") becomes a file download.
+      decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
+    }
+
+    func webView(
+      _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+      decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+      let disposition = (navigationResponse.response as? HTTPURLResponse)?
+        .value(forHTTPHeaderField: "Content-Disposition")
+      decisionHandler(
+        BrowserDownloadPolicy.shouldDownload(
+          canShowMIMEType: navigationResponse.canShowMIMEType, contentDisposition: disposition)
+          ? .download : .allow)
+    }
+
+    func webView(
+      _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
+    ) {
+      download.delegate = downloads
+    }
+
+    func webView(
+      _ webView: WKWebView, navigationResponse: WKNavigationResponse,
+      didBecome download: WKDownload
+    ) {
+      download.delegate = downloads
+      // The page stays where it was; clear the loading state the download's navigation started.
+      publish(webView, navigation: nil, isTerminal: true)
     }
 
     func closePopupWindows() { popupWindows.closeAll() }
