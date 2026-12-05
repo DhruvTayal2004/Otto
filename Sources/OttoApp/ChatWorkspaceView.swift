@@ -1730,7 +1730,9 @@ struct ChatWorkspaceView: View {
     ) {
       Text("Ask me").tag(ProviderUsageLimitPolicy.ask)
       Text("Wait for reset").tag(ProviderUsageLimitPolicy.waitForReset)
-      Text("Switch account").tag(ProviderUsageLimitPolicy.switchAccount)
+      if !services.providerAccounts.accounts.isEmpty || policy == .switchAccount {
+        Text("Switch account").tag(ProviderUsageLimitPolicy.switchAccount)
+      }
       Text("Switch tool").tag(ProviderUsageLimitPolicy.switchProvider)
     }
     if policy == .switchProvider {
@@ -1765,7 +1767,7 @@ struct ChatWorkspaceView: View {
         "Sessions carry on in this tool with a recap of the conversation. Bots keep their own tool."
       )
       .font(.caption).foregroundStyle(.secondary)
-    } else if policy != .waitForReset {
+    } else if policy != .waitForReset, !services.providerAccounts.accounts.isEmpty {
       Picker(
         policy == .switchAccount ? "Switch to" : "Suggest first",
         selection: Binding<UUID?>(get: { fallback }, set: { save(policy, $0) })
@@ -1840,6 +1842,10 @@ struct ChatWorkspaceView: View {
             }
             Text("Agents in \(context.name) run on this account unless one is chosen per agent.")
               .font(.caption).foregroundStyle(.secondary)
+          }
+          // Waiting for a reset or switching tools needs no provider accounts, so the policy
+          // shows for every project; account choices appear once accounts exist.
+          if let projectID = context.projectID {
             usageLimitPolicyControls(projectID: projectID)
           }
           Button {
