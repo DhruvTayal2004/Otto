@@ -51,34 +51,79 @@ struct CodingHandoffTests {
     #expect(route(.automatic, session: .codex, installed: [.codex]) == nil)
   }
 
-  @Test func automaticPrefersAFreeLocalModelWhenOneIsSetUp() {
-    let local = CodingHandoffRouting.resolve(
-      .automatic, session: .claudeCode, installed: [.claudeCode, .codex, .openAI],
-      localModel: "local/qwen3:8b")
+  @Test func aLocalModelLeadsSmallJobsAndCodingOnceRatedAbleEnough() {
+    let installed: Set<AgentProvider> = [.claudeCode, .codex, .openAI]
+    let local = "local/qwen3:8b"
+    // The default table rates local models for light work (ability 2): small jobs, not coding.
     #expect(
-      local == CodingHandoffRoute(provider: .openAI, model: "local/qwen3:8b", isLocalModel: true))
-    // Standing in for a missing tool also prefers the free local model.
-    #expect(
-      CodingHandoffRouting.resolve(
-        CodingHandoffSetting(provider: .antigravity), session: .claudeCode,
-        installed: [.codex, .openAI], localModel: "local/qwen3:8b")?.isLocalModel == true)
-    // A chosen, installed tool always wins over the local model.
+      CodingHandoffRouting.resolveSmallJobs(
+        .automatic, session: .claudeCode, installed: installed, localModel: local)
+        == CodingHandoffRoute(provider: .openAI, model: local, isLocalModel: true))
     #expect(
       CodingHandoffRouting.resolve(
-        CodingHandoffSetting(provider: .codex), session: .claudeCode, installed: [.codex, .openAI],
-        localModel: "local/qwen3:8b")?.provider == .codex)
-    // Without Otto's harness available, or when the session is the harness, no local route.
-    #expect(
-      CodingHandoffRouting.resolve(
-        .automatic, session: .claudeCode, installed: [.codex], localModel: "local/qwen3:8b")?
-        .provider == .codex)
-    #expect(
-      CodingHandoffRouting.resolve(
-        .automatic, session: .openAI, installed: [.openAI, .codex], localModel: "local/qwen3:8b")?
-        .provider == .codex)
-    let text = CodingHandoffRouting.guidance(for: local!)
+        .automatic, session: .claudeCode, installed: installed, localModel: local)?.provider
+        == .codex)
+    // Rated able (for example a strong local coding model), it leads coding too: it is free.
+    let able = RoutingCostTable.defaults.merging(
+      RoutingCostTable(entries: [.init(provider: .openAI, model: "local/*", cost: 0, ability: 4)]))
+    let routes = CodingHandoffRouting.rankedRoutes(
+      .automatic, session: .claudeCode,
+      sources: CodingHandoffSources(installed: installed, localModel: local, costs: able))
+    #expect(routes.first == CodingHandoffRoute(provider: .openAI, model: local, isLocalModel: true))
+    let text = CodingHandoffRouting.guidance(for: routes)
     #expect(text.contains(#"provider "OpenAI API" and model "local/qwen3:8b""#))
     #expect(text.contains("spends no paid tokens"))
+    // A chosen, installed tool always wins, and a harness session never routes to itself.
+    #expect(
+      CodingHandoffRouting.resolve(
+        CodingHandoffSetting(provider: .codex), session: .claudeCode, installed: installed,
+        localModel: local)?.provider == .codex)
+    #expect(
+      CodingHandoffRouting.resolve(
+        .automatic, session: .openAI, installed: [.openAI, .codex], localModel: local)?.provider
+        == .codex)
+  }
+
+  @Test func costTableOverridesChangeTheOrderAndPrefixesMatchModels() {
+    let table = RoutingCostTable.defaults
+    #expect(table.entry(provider: .openAI, model: "gemini/gemini-flash-latest")?.cost == 0)
+    #expect(table.entry(provider: .openAI, model: "openai/gpt-5.6")?.cost == 2)
+    #expect(table.entry(provider: .claudeCode, model: "haiku")?.ability == 3)
+    #expect(table.entry(provider: .claudeCode, model: nil)?.ability == 5)
+    // Someone on a flat-rate OpenCode plan marks it free and strong: it now leads coding.
+    let mine = table.merging(
+      RoutingCostTable(entries: [.init(provider: .openCode, cost: 0, ability: 4)]))
+    let sources = { (costs: RoutingCostTable) in
+      CodingHandoffSources(installed: [.claudeCode, .codex, .openCode, .antigravity], costs: costs)
+    }
+    #expect(
+      CodingHandoffRouting.rankedRoutes(.automatic, session: .claudeCode, sources: sources(table))
+        .map(\.provider) == [.antigravity, .codex, .openCode])
+    #expect(
+      CodingHandoffRouting.rankedRoutes(.automatic, session: .claudeCode, sources: sources(mine))
+        .first?.provider == .openCode)
+    // Out-of-range values are clamped, and tools missing from the table get middle values.
+    let odd = RoutingCostTable(entries: [.init(provider: .pi, cost: 9, ability: -3)])
+    #expect(odd.entries.first?.cost == 4 && odd.entries.first?.ability == 1)
+    #expect(
+      CodingHandoffRouting.bestValue(
+        [CodingHandoffRoute(provider: .hermes)], role: .coding,
+        costs: RoutingCostTable(entries: [])) == [CodingHandoffRoute(provider: .hermes)])
+  }
+
+  @Test func overridesFileIsReadAndAMissingOrBrokenFileKeepsTheDefaults() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "costs-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appending(path: "routing-costs.json")
+    #expect(RoutingCostTable.load(overridesAt: file) == .defaults)
+    try Data("not json".utf8).write(to: file)
+    #expect(RoutingCostTable.load(overridesAt: file) == .defaults)
+    try Data(#"{"entries":[{"provider":"Codex","cost":0,"ability":5}]}"#.utf8).write(to: file)
+    let loaded = RoutingCostTable.load(overridesAt: file)
+    #expect(loaded.entry(provider: .codex, model: nil)?.cost == 0)
+    #expect(loaded.entry(provider: .codex, model: nil)?.ability == 5)
+    #expect(loaded.entry(provider: .claudeCode, model: "haiku")?.ability == 3)
   }
 
   @Test func smallJobsCanStayInTheSameToolOnACheaperModel() {
@@ -128,25 +173,22 @@ struct CodingHandoffTests {
       freeTierModels: ["gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile"])
     let coding = CodingHandoffRouting.rankedRoutes(
       .automatic, session: .claudeCode, sources: sources)
-    #expect(
-      coding.map(\.model) == [
-        "local/qwen3:8b", "gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile", nil, nil,
-        nil,
-      ])
-    #expect(coding.map(\.provider) == [.openAI, .openAI, .openAI, .codex, .openCode, .openAI])
-    #expect(coding[0].isLocalModel && coding[1].isFreeTier && !coding[3].isFree)
-    // A chosen, installed tool leads; the free routes back it up.
+    // Coding needs ability 3: the free Gemini tier leads, light free models drop out.
+    #expect(coding.map(\.model) == ["gemini/gemini-flash-latest", nil, nil, nil])
+    #expect(coding.map(\.provider) == [.openAI, .codex, .openCode, .openAI])
+    #expect(coding[0].isFreeTier && !coding[1].isFree)
+    // A chosen, installed tool leads; the best-value routes back it up.
     let chosen = CodingHandoffRouting.rankedRoutes(
       CodingHandoffSetting(provider: .codex, model: "gpt-5.6"), session: .claudeCode,
       sources: sources)
     #expect(chosen.first == CodingHandoffRoute(provider: .codex, model: "gpt-5.6"))
-    #expect(chosen.dropFirst().first?.isLocalModel == true)
-    // Small jobs try free routes before the session tool's cheaper model.
+    #expect(chosen.dropFirst().first?.isFreeTier == true)
+    // Small jobs weigh price more: free routes, then Claude's cheaper model.
     let small = CodingHandoffRouting.rankedSmallJobRoutes(
       .automatic, session: .claudeCode, sources: sources)
     #expect(
       small.prefix(4).map(\.model) == [
-        "local/qwen3:8b", "gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile", "haiku",
+        "gemini/gemini-flash-latest", "local/qwen3:8b", "groq/llama-3.3-70b-versatile", "haiku",
       ])
     // Without Otto's harness there are no free routes.
     let noHarness = CodingHandoffRouting.rankedRoutes(

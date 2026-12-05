@@ -1732,6 +1732,17 @@ struct ChatWorkspaceView: View {
       installedCodingProviders =
         ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
     }
+    Button("Edit cost table…") {
+      do {
+        NSWorkspace.shared.open(try services.prepareRoutingCostTableFile())
+      } catch {
+        projectContextError = error.localizedDescription
+      }
+    }
+    Text(
+      "Automatic weighs each tool's cost (0 free to 4 premium) and ability (1 to 5). The values are starting estimates; edit them to match your plans and keys."
+    )
+    .font(.caption).foregroundStyle(.secondary)
   }
 
   @ViewBuilder private func handoffPicker(

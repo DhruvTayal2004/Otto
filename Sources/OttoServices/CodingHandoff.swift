@@ -24,6 +24,18 @@ struct CodingHandoffSources: Equatable, Sendable {
   var localModel: String?
   /// Otto harness model IDs of free-tier vendors the person has saved a key for.
   var freeTierModels: [String] = []
+  /// What each tool and model costs and can do, weighed by "Automatic".
+  var costs: RoutingCostTable = .defaults
+}
+
+/// What a route is for: coding needs ability, small jobs need a low price.
+enum CodingHandoffRole {
+  case coding, smallJobs
+
+  /// Routes below this ability are skipped unless nothing else is available.
+  var minimumAbility: Int { self == .coding ? 3 : 2 }
+  /// How much one step of cost counts against one step of ability.
+  var costWeight: Double { self == .coding ? 0.75 : 1.5 }
 }
 
 enum CodingHandoffRouting {
@@ -68,8 +80,10 @@ enum CodingHandoffRouting {
     let usable = { (provider: AgentProvider) in
       provider != session && canTakeWork(provider) && sources.installed.contains(provider)
     }
-    var automatic = freeRoutes(sources, usable: usable)
-    automatic += preferenceOrder.filter(usable).map { CodingHandoffRoute(provider: $0) }
+    let automatic = bestValue(
+      freeRoutes(sources, usable: usable)
+        + preferenceOrder.filter(usable).map { CodingHandoffRoute(provider: $0) },
+      role: .coding, costs: sources.costs)
     guard let chosen = setting.provider else { return deduplicated(automatic) }
     // A session that already is the chosen tool does its own coding.
     if chosen == session { return [] }
@@ -98,6 +112,27 @@ enum CodingHandoffRouting {
       CodingHandoffRoute(provider: .openAI, model: $0, isFreeTier: true)
     }
     return (local.map { [$0] } ?? []) + freeTier
+  }
+
+  /// Orders candidates by value for `role`: ability minus weighted cost, from the person's table.
+  /// Routes below the role's minimum ability drop out unless nothing else is left. Ties keep the
+  /// candidates' order (free routes, then the preference order).
+  static func bestValue(
+    _ candidates: [CodingHandoffRoute], role: CodingHandoffRole, costs: RoutingCostTable
+  ) -> [CodingHandoffRoute] {
+    let rated = candidates.enumerated().map { index, route in
+      let entry = costs.entry(provider: route.provider, model: route.model)
+      let cost = min(max(entry?.cost ?? RoutingCostTable.unlistedCost, 0), 4)
+      let ability = min(max(entry?.ability ?? RoutingCostTable.unlistedAbility, 1), 5)
+      return (
+        route: route, index: index, ability: ability,
+        score: Double(ability) - role.costWeight * Double(cost)
+      )
+    }
+    let able = rated.filter { $0.ability >= role.minimumAbility }
+    return (able.isEmpty ? rated : able)
+      .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+      .map(\.route)
   }
 
   private static func deduplicated(_ routes: [CodingHandoffRoute]) -> [CodingHandoffRoute] {
@@ -129,11 +164,12 @@ enum CodingHandoffRouting {
     let usable = { (provider: AgentProvider) in
       provider != session && canTakeWork(provider) && sources.installed.contains(provider)
     }
-    var automatic = freeRoutes(sources, usable: usable)
+    var candidates = freeRoutes(sources, usable: usable)
     if let cheap = cheapModels[session] {
-      automatic.append(CodingHandoffRoute(provider: session, model: cheap))
+      candidates.append(CodingHandoffRoute(provider: session, model: cheap))
     }
-    automatic += preferenceOrder.filter(usable).map { CodingHandoffRoute(provider: $0) }
+    candidates += preferenceOrder.filter(usable).map { CodingHandoffRoute(provider: $0) }
+    let automatic = bestValue(candidates, role: .smallJobs, costs: sources.costs)
     let model = setting.model?.trimmingCharacters(in: .whitespacesAndNewlines)
     let chosenModel = model?.isEmpty == false ? model : nil
     if let chosen = setting.provider, canTakeWork(chosen),
@@ -284,6 +320,31 @@ extension ApplicationServices {
       }
     }
     return CodingHandoffSources(
-      installed: installed, localModel: localModel, freeTierModels: freeTier)
+      installed: installed, localModel: localModel, freeTierModels: freeTier,
+      costs: RoutingCostTable.load(overridesAt: routingCostTableURL))
+  }
+}
+
+extension ApplicationServices {
+  /// The person's overrides for the routing cost table, next to Otto's other settings.
+  public var routingCostTableURL: URL {
+    (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? FileManager.default.temporaryDirectory)
+      .appending(path: "Otto/routing-costs.json")
+  }
+
+  /// Writes the current table (defaults plus any overrides) to the editable file if it does not
+  /// exist yet, and returns its location.
+  @discardableResult
+  public func prepareRoutingCostTableFile() throws -> URL {
+    let url = routingCostTableURL
+    if !FileManager.default.fileExists(atPath: url.path) {
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+      try encoder.encode(RoutingCostTable.defaults).write(to: url, options: .atomic)
+    }
+    return url
   }
 }
