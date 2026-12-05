@@ -1,34 +1,112 @@
 import Foundation
 import OttoModels
 
-extension ApplicationServices {
-  /// Per-turn guidance for a session whose project hands implementation work to another tool.
-  /// Nil when the project names no coding tool, or the session already is that tool.
-  func codingHandoffContext(nodeID: UUID) -> String? {
-    guard
-      let provider = projectChannel(nodeID: nodeID)
-        .flatMap({ conversationProjects.project(channelID: $0) })?.codingProvider,
-      let current = store.snapshot.canvases.lazy.flatMap(\.nodes)
-        .first(where: { $0.id == nodeID })?.agentDefinition?.provider
-    else { return nil }
-    return Self.codingHandoffGuidance(handingTo: provider, from: current)
+/// The tool (and model) a session hands implementation work to, after applying the project's
+/// setting to what is actually installed.
+struct CodingHandoffRoute: Equatable, Sendable {
+  var provider: AgentProvider
+  var model: String?
+  /// The tool the project asked for when it is not installed and `provider` stands in for it.
+  var unavailableChoice: AgentProvider?
+}
+
+enum CodingHandoffRouting {
+  /// Order for automatic choice and for standing in when the chosen tool is missing. Dedicated
+  /// coding CLIs come first and Claude Code last, so a Claude session hands work away from
+  /// Claude, while a session in any other tool can still hand coding to Claude Code.
+  static let preferenceOrder: [AgentProvider] = [
+    .codex, .openCode, .antigravity, .cursor, .grok, .pi, .hermes, .openAI, .claudeCode,
+  ]
+
+  /// Tools that can take a hand-off: a terminal is not an agent, and parallel Kimi runs in one
+  /// folder share a session (see `OrchestrationCreateTool.workerRejection`).
+  static func canTakeWork(_ provider: AgentProvider) -> Bool {
+    provider != .shell && provider != .kimi
   }
 
-  /// The guidance text. Planning, decisions and review stay in the session; self-contained coding
-  /// goes to `provider`, so one subscription is not spent on every edit.
-  nonisolated static func codingHandoffGuidance(
-    handingTo provider: AgentProvider, from current: AgentProvider
-  ) -> String? {
-    guard provider != current, provider != .shell, current != .shell else { return nil }
-    let name = provider.rawValue
+  /// Nil when nothing should be handed off: the setting is off, the session is a terminal, or no
+  /// other suitable tool is installed.
+  static func resolve(
+    _ setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>
+  ) -> CodingHandoffRoute? {
+    guard let setting, session != .shell else { return nil }
+    let usable = { (provider: AgentProvider) in
+      provider != session && canTakeWork(provider) && installed.contains(provider)
+    }
+    if let chosen = setting.provider {
+      // A session that already is the chosen tool does its own coding.
+      if chosen == session { return nil }
+      if usable(chosen) {
+        let model = setting.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CodingHandoffRoute(provider: chosen, model: model?.isEmpty == false ? model : nil)
+      }
+      // The model belongs to the missing tool, so the stand-in runs on its own default.
+      return preferenceOrder.first(where: usable).map {
+        CodingHandoffRoute(provider: $0, unavailableChoice: chosen)
+      }
+    }
+    return preferenceOrder.first(where: usable).map { CodingHandoffRoute(provider: $0) }
+  }
+
+  /// The per-turn guidance. Planning, decisions and review stay in the session; self-contained
+  /// coding goes to the route's tool, so one subscription is not spent on every edit.
+  static func guidance(for route: CodingHandoffRoute) -> String {
+    let name = route.provider.rawValue
+    let spawn =
+      route.model.map { #"provider "\#(name)" and model "\#($0)""# } ?? #"provider "\#(name)""#
+    let standIn =
+      route.unavailableChoice.map {
+        " \($0.rawValue), the project's chosen coding tool, is not installed, so use \(name)."
+      } ?? ""
     return """
       Coding hand-off (project setting): keep planning, design decisions and review in this \
       session. Hand self-contained implementation work, such as writing code, tests or repetitive \
-      edits across files, to \(name): start it with agent.spawn using provider "\(name)", give it \
-      the plan and the acceptance criteria, wait with event.wait, then review its work with \
+      edits across files, to \(name): start it with agent.spawn using \(spawn), give it the plan \
+      and the acceptance criteria, wait with event.wait, then review its work with \
       agent.get_result before reporting. For several independent parts, use orchestration.create \
       with \(name) workers. Do small edits, answers and anything the user asked you to do \
-      yourself directly. If \(name) is unavailable, say so and do the work here.
+      yourself directly. If \(name) fails to start, say so and do the work here.\(standIn)
       """
+  }
+}
+
+/// Which providers are installed, re-checked at most every few minutes. Detection runs every
+/// provider's CLI, which is too slow to repeat on each turn.
+@MainActor
+final class ProviderInstallationCache {
+  private var installed: Set<AgentProvider>?
+  private var checkedAt: Date?
+  private let lifetime: TimeInterval
+
+  init(lifetime: TimeInterval = 300) { self.lifetime = lifetime }
+
+  func providers(
+    now: Date = .now, detect: () async -> Set<AgentProvider>
+  ) async -> Set<AgentProvider> {
+    if let installed, let checkedAt, now.timeIntervalSince(checkedAt) < lifetime {
+      return installed
+    }
+    let fresh = await detect()
+    installed = fresh
+    checkedAt = now
+    return fresh
+  }
+}
+
+extension ApplicationServices {
+  /// Per-turn guidance for a session whose project hands implementation work to another tool.
+  /// Nil when the project does not hand off work or no suitable tool is installed.
+  func codingHandoffContext(nodeID: UUID) async -> String? {
+    guard
+      let setting = projectChannel(nodeID: nodeID)
+        .flatMap({ conversationProjects.project(channelID: $0) })?.codingHandoff,
+      let session = store.snapshot.canvases.lazy.flatMap(\.nodes)
+        .first(where: { $0.id == nodeID })?.agentDefinition?.provider
+    else { return nil }
+    let installed = await providerInstallations.providers {
+      Set(((try? await providerAvailability()) ?? []).filter(\.installed).map(\.provider))
+    }
+    return CodingHandoffRouting.resolve(setting, session: session, installed: installed)
+      .map(CodingHandoffRouting.guidance(for:))
   }
 }

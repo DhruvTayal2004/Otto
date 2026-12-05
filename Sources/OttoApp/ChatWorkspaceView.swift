@@ -1706,39 +1706,77 @@ struct ChatWorkspaceView: View {
     }
   }
 
-  /// Which tool a project's sessions hand implementation work to. Off by default: sessions keep
-  /// doing all the work themselves unless the user picks a tool here.
+  /// Where a project's sessions hand implementation work: off by default, automatic, or a chosen
+  /// installed tool with an optional model. Sessions keep doing all the work themselves unless the
+  /// user turns this on.
   @ViewBuilder private func codingProviderControls(projectID: UUID) -> some View {
     let current = services.conversationProjects.projects.first { $0.id == projectID }?
-      .codingProvider
+      .codingHandoff
+    let save: (CodingHandoffSetting?) -> Void = { setting in
+      do {
+        try services.conversationProjects.setCodingHandoff(projectID: projectID, setting)
+      } catch {
+        projectContextError = error.localizedDescription
+      }
+    }
     Picker(
       "Hand coding to",
-      selection: Binding<AgentProvider?>(
-        get: { current },
+      selection: Binding<CodingHandoffSetting?>(
+        get: { current.map { CodingHandoffSetting(provider: $0.provider) } },
         set: { next in
-          do {
-            try services.conversationProjects.setCodingProvider(
-              projectID: projectID, provider: next)
-          } catch {
-            projectContextError = error.localizedDescription
-          }
+          // A model belongs to its tool, so it survives only while the tool stays the same.
+          let keepsModel =
+            next != nil && next?.provider != nil && next?.provider == current?.provider
+          save(
+            next.map {
+              CodingHandoffSetting(provider: $0.provider, model: keepsModel ? current?.model : nil)
+            })
         })
     ) {
-      Text("Keep in session").tag(AgentProvider?.none)
+      Text("Keep in session").tag(CodingHandoffSetting?.none)
+      Text("Automatic").tag(Optional(CodingHandoffSetting.automatic))
       ForEach(
         SessionLaunchProviderCatalog.providers.filter {
-          installedCodingProviders.contains($0) || $0 == current
+          $0 != .kimi && (installedCodingProviders.contains($0) || $0 == current?.provider)
         }, id: \.self
       ) { provider in
-        Text(SessionLaunchProviderCatalog.title(for: provider)).tag(Optional(provider))
+        Text(SessionLaunchProviderCatalog.title(for: provider))
+          .tag(Optional(CodingHandoffSetting(provider: provider)))
       }
     }
     .task {
       installedCodingProviders =
         ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
     }
-    Text("Sessions plan and review here, and hand implementation work to this tool.")
-      .font(.caption).foregroundStyle(.secondary)
+    if let current, let provider = current.provider {
+      let models = AgentModelCatalog.options(for: provider)
+      let setModel: (String?) -> Void = { model in
+        let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        save(
+          CodingHandoffSetting(provider: provider, model: trimmed?.isEmpty == false ? trimmed : nil)
+        )
+      }
+      if models.isEmpty {
+        TextField(
+          "Model", text: Binding(get: { current.model ?? "" }, set: { setModel($0) }),
+          prompt: Text("Tool default"))
+      } else {
+        Picker(
+          "Model", selection: Binding<String?>(get: { current.model }, set: { setModel($0) })
+        ) {
+          Text("Tool default").tag(String?.none)
+          ForEach(models, id: \.id) { model in
+            Text(model.displayName).tag(Optional(model.id))
+          }
+        }
+      }
+    }
+    Text(
+      current?.provider == nil && current != nil
+        ? "Sessions plan and review here, and hand implementation to the best installed tool."
+        : "Sessions plan and review here, and hand implementation to this tool. If it is not installed, the best installed tool stands in."
+    )
+    .font(.caption).foregroundStyle(.secondary)
   }
 
   /// What a project does when an agent's account hits its usage limit. Switching needs an

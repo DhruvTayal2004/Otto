@@ -142,13 +142,13 @@ public final class ConversationProjectStore: ObservableObject {
     try persist(next)
   }
 
-  /// The tool this project's sessions hand implementation work to; nil keeps it in the session.
-  public func setCodingProvider(projectID: UUID, provider: AgentProvider?) throws {
+  /// Where this project's sessions hand implementation work; nil keeps it in the session.
+  public func setCodingHandoff(projectID: UUID, _ setting: CodingHandoffSetting?) throws {
     guard let index = state.projects.firstIndex(where: { $0.id == projectID }) else {
       throw ProjectError.unknownProject
     }
     var next = state
-    next.projects[index].codingProvider = provider
+    next.projects[index].codingHandoff = setting
     try persist(next)
   }
 

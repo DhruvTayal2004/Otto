@@ -314,6 +314,8 @@ public final class ApplicationServices: ObservableObject {
   public let providerAccounts: ProviderAccountStore
   /// Runs stopped by an account usage limit, awaiting a choice or a scheduled reset.
   public let usageLimits = ProviderUsageLimitCenter()
+  /// Installed providers for coding hand-offs, cached so turns do not re-run detection.
+  let providerInstallations = ProviderInstallationCache()
   public let botContext: BotChannelContextStore
   public let botActivity: BotActivityStore
   public let externalEffects: ExternalEffectStore

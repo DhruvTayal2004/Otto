@@ -9,18 +9,96 @@ import Testing
 @MainActor
 @Suite("Coding hand-off")
 struct CodingHandoffTests {
-  @Test func guidanceKeepsPlanningHereAndNamesTheCodingTool() throws {
-    let text = try #require(
-      ApplicationServices.codingHandoffGuidance(handingTo: .openCode, from: .claudeCode))
-    #expect(text.contains("keep planning, design decisions and review in this session"))
-    #expect(text.contains(#"agent.spawn using provider "OpenCode""#))
-    #expect(text.contains("orchestration.create with OpenCode workers"))
-    #expect(ApplicationServices.codingHandoffGuidance(handingTo: .openCode, from: .openCode) == nil)
-    #expect(ApplicationServices.codingHandoffGuidance(handingTo: .shell, from: .claudeCode) == nil)
-    #expect(ApplicationServices.codingHandoffGuidance(handingTo: .codex, from: .shell) == nil)
+  private func route(
+    _ setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>
+  ) -> CodingHandoffRoute? {
+    CodingHandoffRouting.resolve(setting, session: session, installed: installed)
   }
 
-  @Test func onlySessionsInAProjectWithACodingToolGetTheGuidance() throws {
+  @Test func aChosenInstalledToolIsUsedWithItsModel() {
+    let chosen = CodingHandoffSetting(provider: .openCode, model: " qwen3-coder ")
+    #expect(
+      route(chosen, session: .claudeCode, installed: [.claudeCode, .openCode])
+        == CodingHandoffRoute(provider: .openCode, model: "qwen3-coder"))
+    #expect(
+      route(
+        CodingHandoffSetting(provider: .openCode, model: "  "), session: .claudeCode,
+        installed: [.openCode])?.model == nil)
+    // A session that already is the chosen tool does its own coding.
+    #expect(route(chosen, session: .openCode, installed: [.openCode, .codex]) == nil)
+  }
+
+  @Test func aMissingChoiceFallsBackToTheBestInstalledToolOnItsDefaultModel() {
+    let chosen = CodingHandoffSetting(provider: .antigravity, model: "gemini-3-pro")
+    #expect(
+      route(chosen, session: .claudeCode, installed: [.claudeCode, .openCode])
+        == CodingHandoffRoute(provider: .openCode, unavailableChoice: .antigravity))
+    #expect(route(chosen, session: .claudeCode, installed: [.claudeCode]) == nil)
+  }
+
+  @Test func automaticNeverAssumesClaude() {
+    // A Claude session hands work away from Claude when another tool is installed.
+    #expect(
+      route(.automatic, session: .claudeCode, installed: [.claudeCode, .openCode, .codex])?
+        .provider == .codex)
+    // A Codex user without Claude is routed to what they have.
+    #expect(
+      route(.automatic, session: .codex, installed: [.codex, .openAI])?.provider == .openAI)
+    // And Claude Code is still a valid target for sessions in other tools.
+    #expect(
+      route(.automatic, session: .codex, installed: [.codex, .claudeCode])?.provider == .claudeCode)
+    #expect(route(.automatic, session: .codex, installed: [.codex]) == nil)
+  }
+
+  @Test func terminalsKimiAndAnUnsetSettingNeverTakeWork() {
+    #expect(route(nil, session: .claudeCode, installed: [.codex]) == nil)
+    #expect(route(.automatic, session: .shell, installed: [.codex]) == nil)
+    #expect(
+      route(.automatic, session: .claudeCode, installed: [.claudeCode, .kimi, .shell]) == nil)
+    #expect(
+      route(
+        CodingHandoffSetting(provider: .kimi), session: .claudeCode,
+        installed: [.kimi, .codex])
+        == CodingHandoffRoute(provider: .codex, unavailableChoice: .kimi))
+    #expect(CodingHandoffRouting.preferenceOrder.allSatisfy(CodingHandoffRouting.canTakeWork))
+  }
+
+  @Test func guidanceNamesTheToolTheModelAndAnyStandIn() {
+    let text = CodingHandoffRouting.guidance(
+      for: CodingHandoffRoute(provider: .openCode, model: "qwen3-coder"))
+    #expect(text.contains("keep planning, design decisions and review in this session"))
+    #expect(text.contains(#"agent.spawn using provider "OpenCode" and model "qwen3-coder""#))
+    #expect(text.contains("orchestration.create with OpenCode workers"))
+    #expect(!text.contains("not installed"))
+    let standIn = CodingHandoffRouting.guidance(
+      for: CodingHandoffRoute(provider: .codex, unavailableChoice: .antigravity))
+    #expect(standIn.contains(#"agent.spawn using provider "Codex","#))
+    #expect(standIn.contains("Antigravity, the project's chosen coding tool, is not installed"))
+  }
+
+  @Test func installedToolsAreCheckedAgainOnlyAfterTheCacheExpires() async {
+    let cache = ProviderInstallationCache(lifetime: 60)
+    let start = Date(timeIntervalSince1970: 1_000)
+    var detections = 0
+    let first = await cache.providers(now: start) {
+      detections += 1
+      return [.codex]
+    }
+    let cached = await cache.providers(now: start.addingTimeInterval(30)) {
+      detections += 1
+      return [.openCode]
+    }
+    let refreshed = await cache.providers(now: start.addingTimeInterval(61)) {
+      detections += 1
+      return [.openCode]
+    }
+    #expect(first == [.codex])
+    #expect(cached == [.codex])
+    #expect(refreshed == [.openCode])
+    #expect(detections == 2)
+  }
+
+  @Test func onlySessionsInAProjectThatHandsOffWorkGetTheGuidance() async throws {
     let base = FileManager.default.temporaryDirectory.appending(path: "handoff-\(UUID())")
     defer { try? FileManager.default.removeItem(at: base) }
     try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -36,34 +114,37 @@ struct CodingHandoffTests {
       .setAgentDefinition(
         id: nodeID,
         definition: AgentDefinition(
-          provider: .claudeCode, workingDirectory: base.path, launchCommand: "claude",
+          provider: .codex, workingDirectory: base.path, launchCommand: "codex",
           permissionMode: "workspaceWrite")))
     let services = ApplicationServices(
       store: store, providerAccounts: accounts, workspacePath: base.path)
-    #expect(services.codingHandoffContext(nodeID: nodeID) == nil)
+    // Pretend this Mac has Codex and OpenCode, without running real detection.
+    _ = await services.providerInstallations.providers { [.codex, .openCode] }
+    #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
 
     let project = try services.conversationProjects.create(name: "Trigify GTM")
     try services.conversationProjects.select(channelID: nodeID, projectID: project.id)
-    #expect(services.codingHandoffContext(nodeID: nodeID) == nil)
+    #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
 
-    try services.conversationProjects.setCodingProvider(projectID: project.id, provider: .openCode)
-    #expect(services.codingHandoffContext(nodeID: nodeID)?.contains("OpenCode") == true)
+    try services.conversationProjects.setCodingHandoff(projectID: project.id, .automatic)
+    #expect(await services.codingHandoffContext(nodeID: nodeID)?.contains("OpenCode") == true)
 
-    try services.conversationProjects.setCodingProvider(projectID: project.id, provider: nil)
-    #expect(services.codingHandoffContext(nodeID: nodeID) == nil)
+    try services.conversationProjects.setCodingHandoff(projectID: project.id, nil)
+    #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
   }
 
-  @Test func codingToolIsSavedAndOlderProjectsStillLoad() throws {
+  @Test func settingIsSavedAndOlderProjectsStillLoad() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "handoff-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }
     let projects = ConversationProjectStore(workspacePath: root.path)
     let project = try projects.create(name: "Trigify GTM")
-    try projects.setCodingProvider(projectID: project.id, provider: .antigravity)
+    let setting = CodingHandoffSetting(provider: .openAI, model: "qwen3:8b")
+    try projects.setCodingHandoff(projectID: project.id, setting)
     let restored = ConversationProjectStore(workspacePath: root.path)
-    #expect(restored.projects.first { $0.id == project.id }?.codingProvider == .antigravity)
+    #expect(restored.projects.first { $0.id == project.id }?.codingHandoff == setting)
 
     let older = #"{"id":"\#(UUID().uuidString)","name":"Old","isLegacyWorkspace":false}"#
     let decoded = try JSONDecoder().decode(ConversationProject.self, from: Data(older.utf8))
-    #expect(decoded.codingProvider == nil)
+    #expect(decoded.codingHandoff == nil)
   }
 }
