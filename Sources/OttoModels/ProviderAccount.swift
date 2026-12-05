@@ -162,6 +162,9 @@ public enum ProviderUsageLimitPolicy: String, Codable, CaseIterable, Sendable {
   case waitForReset
   /// Re-run the stopped prompt immediately on the project's fallback account.
   case switchAccount
+  /// Carry the conversation on in the project's fallback tool (another installed provider,
+  /// such as OpenCode or Codex), so a spent subscription does not stop the work.
+  case switchProvider
 }
 
 public enum ProviderAccountColor: String, Codable, CaseIterable, Sendable {

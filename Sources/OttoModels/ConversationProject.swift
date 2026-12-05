@@ -12,10 +12,12 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
   public var usageLimitPolicy: ProviderUsageLimitPolicy?
   /// Account used by `.switchAccount`, and offered first when asking.
   public var usageLimitFallbackAccountID: UUID?
+  /// Provider used by `.switchProvider`.
+  public var usageLimitFallbackProvider: AgentProvider?
   public init(
     id: UUID = UUID(), name: String, isLegacyWorkspace: Bool = false, sourceFolders: [String] = [],
     defaultAccountID: UUID? = nil, usageLimitPolicy: ProviderUsageLimitPolicy? = nil,
-    usageLimitFallbackAccountID: UUID? = nil
+    usageLimitFallbackAccountID: UUID? = nil, usageLimitFallbackProvider: AgentProvider? = nil
   ) {
     self.id = id
     self.name = name
@@ -24,10 +26,11 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
     self.defaultAccountID = defaultAccountID
     self.usageLimitPolicy = usageLimitPolicy
     self.usageLimitFallbackAccountID = usageLimitFallbackAccountID
+    self.usageLimitFallbackProvider = usageLimitFallbackProvider
   }
   private enum CodingKeys: String, CodingKey {
     case id, name, isLegacyWorkspace, sourceFolders, defaultAccountID, usageLimitPolicy
-    case usageLimitFallbackAccountID
+    case usageLimitFallbackAccountID, usageLimitFallbackProvider
   }
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -40,6 +43,8 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
       ProviderUsageLimitPolicy.self, forKey: .usageLimitPolicy)
     usageLimitFallbackAccountID = try values.decodeIfPresent(
       UUID.self, forKey: .usageLimitFallbackAccountID)
+    usageLimitFallbackProvider = try? values.decodeIfPresent(
+      AgentProvider.self, forKey: .usageLimitFallbackProvider)
   }
 }
 

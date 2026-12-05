@@ -152,6 +152,23 @@ public enum AgentProvider: String, Codable, CaseIterable, Sendable {
   /// AGENTS.md). Cursor and Pi launch pre-approved, and Kimi, Cursor, Pi, Grok and Antigravity write
   /// their Otto MCP config into the folder they start in; Otto Harness reads no repository setup.
   public var startsInProjectFolder: Bool { self == .claudeCode || self == .codex }
+
+  /// The command a saved agent definition records for this provider.
+  public var defaultLaunchCommand: String {
+    switch self {
+    case .claudeCode: "claude"
+    case .codex: "codex"
+    case .openAI: "otto-openai-agent"
+    case .hermes: "hermes"
+    case .cursor: "cursor-agent"
+    case .kimi: "kimi"
+    case .openCode: "opencode"
+    case .pi: "pi"
+    case .antigravity: "agy"
+    case .grok: "grok"
+    case .shell: "shell"
+    }
+  }
 }
 
 /// How a provider should structure work inside one Otto agent node. Otto remains the owner of

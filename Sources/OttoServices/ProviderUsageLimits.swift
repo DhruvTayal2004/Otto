@@ -50,7 +50,8 @@ public final class ProviderUsageLimitCenter: ObservableObject {
 
 extension ApplicationServices {
   /// Called for every lifecycle change. Detects runs stopped by an account usage limit and
-  /// applies the project's policy: ask (default), wait for the reset, or switch accounts.
+  /// applies the project's policy: ask (default), wait for the reset, switch accounts, or carry
+  /// the conversation on in another installed provider.
   func handleUsageLimit(_ snapshot: AgentRuntimeSnapshot) async {
     guard let text = Self.usageLimitEvidence(snapshot),
       let limit = ProviderUsageLimit.detect(in: text, provider: snapshot.provider),
@@ -74,12 +75,22 @@ extension ApplicationServices {
       nodeID: nodeID, limit: limit, accountID: currentID,
       accountName: current?.name ?? "This Mac's login", prompt: prompt,
       alternatives: alternatives, projectName: project?.name)
+    let policy = project?.usageLimitPolicy ?? .ask
+    let providerFallback =
+      policy == .switchProvider
+      ? await usageLimitFallbackProvider(nodeID: nodeID, project: project) : nil
 
-    switch project?.usageLimitPolicy ?? .ask {
+    switch policy {
     case .switchAccount where fallback != nil && !prompt.isEmpty:
       await appendActivity(
         "\(notice.accountName) hit its usage limit. Continuing on \(fallback!.name).", to: nodeID)
       await continueAfterUsageLimit(nodeID: nodeID, accountID: fallback!.id, notice: notice)
+    case .switchProvider where providerFallback != nil && !prompt.isEmpty:
+      await appendActivity(
+        "\(snapshot.provider.rawValue) hit its usage limit. Continuing in \(providerFallback!.rawValue).",
+        to: nodeID)
+      await continueInProvider(
+        providerFallback!, nodeID: nodeID, prompt: prompt, project: project)
     case .waitForReset where limit.resetsAt != nil && !prompt.isEmpty:
       usageLimits.set(notice)
       await waitForUsageLimitReset(nodeID: nodeID)
@@ -105,6 +116,90 @@ extension ApplicationServices {
     } catch {
       await recordConversationSendFailure(agentID: nodeID, prompt: notice.prompt, error: error)
     }
+  }
+
+  /// The project's fallback provider, when this conversation may move to it right now: it is a
+  /// different, installed provider, and the conversation is a plain session. Bots and helpers
+  /// keep the provider their profile names, because profile edits re-sync sessions to it.
+  private func usageLimitFallbackProvider(
+    nodeID: UUID, project: ConversationProject?
+  ) async -> AgentProvider? {
+    guard let target = project?.usageLimitFallbackProvider, target != .shell,
+      let definition = store.snapshot.canvases.lazy.flatMap(\.nodes)
+        .first(where: { $0.id == nodeID })?.agentDefinition,
+      definition.provider != target, definition.provider != .shell,
+      definition.profileID == nil, definition.requiresExplicitAccount != true,
+      let providers = try? await providerAvailability(),
+      providers.contains(where: { $0.provider == target && $0.installed })
+    else { return nil }
+    return target
+  }
+
+  /// Moves the conversation to `provider` and re-runs the stopped prompt there. The new provider
+  /// cannot resume the old one's session, so a short recap goes with the first run.
+  private func continueInProvider(
+    _ provider: AgentProvider, nodeID: UUID, prompt: String, project: ConversationProject?
+  ) async {
+    usageLimits.clear(nodeID)
+    guard
+      let definition = store.snapshot.canvases.lazy.flatMap(\.nodes)
+        .first(where: { $0.id == nodeID })?.agentDefinition
+    else { return }
+    let previous = definition.provider
+    let workingDirectory = Self.workingDirectory(
+      afterSwitching: definition, to: provider,
+      projectFolder: conversationProjects.workingFolder(projectID: project?.id, provider: provider),
+      projectSourceFolders: project?.sourceFolders ?? [], workspacePath: workspacePath)
+    store.dispatch(
+      .setAgentDefinition(
+        id: nodeID,
+        definition: Self.definition(
+          definition, switchedTo: provider, workingDirectory: workingDirectory)),
+      targetCanvasID: store.canvasID(containing: nodeID))
+    await prepareHandover(
+      nodeID: nodeID, move: "from \(previous.rawValue) to \(provider.rawValue)")
+    do {
+      // The stopped provider process can still be alive and idle, and a plain send would go
+      // straight back to it. Restarting launches the provider the definition now names.
+      try await restart(agentID: nodeID)
+      try await sendPrompt(agentID: nodeID, prompt: prompt)
+    } catch {
+      await recordConversationSendFailure(agentID: nodeID, prompt: prompt, error: error)
+    }
+  }
+
+  /// `definition` re-pointed at `provider`. Model, effort and the saved session belong to the old
+  /// provider, so they are cleared; the account, permission mode and instructions carry over.
+  nonisolated static func definition(
+    _ definition: AgentDefinition, switchedTo provider: AgentProvider, workingDirectory: String
+  ) -> AgentDefinition {
+    var next = definition
+    next.provider = provider
+    next.launchCommand = provider.defaultLaunchCommand
+    next.model = nil
+    next.effort = nil
+    next.resumeSessionID = nil
+    next.workingDirectory = workingDirectory
+    if let strategy = next.executionStrategy, !strategy.isSupported(by: provider) {
+      next.executionStrategy = nil
+    }
+    return next
+  }
+
+  /// Only Claude Code and Codex may run inside a project's source folder (see
+  /// `AgentProvider.startsInProjectFolder`). A conversation moving to any other provider leaves
+  /// that folder for the workspace, exactly as a new session of that provider would start.
+  nonisolated static func workingDirectory(
+    afterSwitching definition: AgentDefinition, to provider: AgentProvider,
+    projectFolder: String?, projectSourceFolders: [String], workspacePath: String
+  ) -> String {
+    if let projectFolder { return projectFolder }
+    if !provider.startsInProjectFolder,
+      projectSourceFolders.contains(definition.workingDirectory)
+    {
+      return workspacePath
+    }
+    return definition.workingDirectory
   }
 
   /// Keeps the account and re-runs the stopped prompt once the provider's limit resets.
@@ -141,6 +236,11 @@ extension ApplicationServices {
 
   /// A compact recap of the conversation for the first run on a new account.
   func prepareAccountHandover(nodeID: UUID, from previous: String, to next: String) async {
+    await prepareHandover(nodeID: nodeID, move: "from the \(previous) provider account to \(next)")
+  }
+
+  /// A compact recap for the first run after the conversation moved (`move` reads "from A to B").
+  private func prepareHandover(nodeID: UUID, move: String) async {
     guard let snapshot = try? await supervisor.snapshot(agentID: nodeID) else { return }
     let turns = snapshot.transcript
       .filter { $0.kind == .text && ($0.role == .user || $0.role == .assistant) }
@@ -161,8 +261,8 @@ extension ApplicationServices {
     }
     usageLimits.setHandover(
       """
-      This conversation moved from the \(previous) provider account to \(next), so earlier \
-      provider-side history is unavailable. Recent conversation, oldest first:
+      This conversation moved \(move), so earlier provider-side history is unavailable. \
+      Recent conversation, oldest first:
       \(lines.joined(separator: "\n"))
       """, for: nodeID)
   }
