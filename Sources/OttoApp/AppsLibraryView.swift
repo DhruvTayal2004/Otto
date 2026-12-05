@@ -127,7 +127,8 @@ struct AppsLibraryView: View {
       Text("For example Marketing, Reels or Client work. An app can be in several categories.")
     }
     .confirmationDialog(
-      "Delete the \(deletingCategory?.name ?? "") category?", isPresented: present($deletingCategory),
+      "Delete the \(deletingCategory?.name ?? "") category?",
+      isPresented: present($deletingCategory),
       titleVisibility: .visible
     ) {
       Button("Delete category", role: .destructive) {
@@ -237,7 +238,8 @@ struct AppsLibraryView: View {
             .padding(.horizontal, 10).padding(.vertical, 5)
             .overlay(
               RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
+                .strokeBorder(
+                  palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("apps.category.new")
@@ -311,7 +313,9 @@ struct AppsLibraryView: View {
 
   /// GitHub apps show their owner's picture; Hugging Face apps, and any picture that fails to
   /// load, show a tile for what the app does.
-  @ViewBuilder private func icon(_ reference: AppReference, capability: AppCapability, size: CGFloat)
+  @ViewBuilder private func icon(
+    _ reference: AppReference, capability: AppCapability, size: CGFloat
+  )
     -> some View
   {
     let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
@@ -381,7 +385,8 @@ struct AppsLibraryView: View {
     switch app.status {
     case .downloading: ("Downloading", palette.muted)
     case .failed: ("Download failed", palette.red)
-    case .ready: app.runApproved ? ("Approved to run", palette.cyan) : ("Not approved", palette.amber)
+    case .ready:
+      app.runApproved ? ("Approved to run", palette.cyan) : ("Not approved", palette.amber)
     }
   }
 
@@ -504,7 +509,9 @@ struct AppsLibraryView: View {
           app.status == .downloading ? "Downloading…" : onDisk > 0 ? bytes(onDisk) : "—",
           label: "On this Mac")
         if full > 0 {
-          sizeFact(bytes(full), label: isModel ? "Full model with weights" : "On \(app.reference.source.title)")
+          sizeFact(
+            bytes(full),
+            label: isModel ? "Full model with weights" : "On \(app.reference.source.title)")
         }
       }
       if isModel, full > onDisk, app.status == .ready {
@@ -542,7 +549,8 @@ struct AppsLibraryView: View {
         let freed = try await library.remove(app.id)
         if selectedID == app.id { selectedID = nil }
         error = nil
-        notice = freed > 0 ? "Deleted \(app.name) and freed \(bytes(freed))." : "Deleted \(app.name)."
+        notice =
+          freed > 0 ? "Deleted \(app.name) and freed \(bytes(freed))." : "Deleted \(app.name)."
       } catch {
         self.error = error.localizedDescription
       }
@@ -557,7 +565,8 @@ struct AppsLibraryView: View {
           ? "\(app.metadata.popularity.formatted()) \(popularityNoun(app.reference.source))" : nil,
         app.metadata.license,
       ].compactMap { $0 }
-    return Text(items.joined(separator: " · ")).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+    return Text(items.joined(separator: " · ")).font(.ottoDisplay(11.5)).foregroundStyle(
+      palette.muted)
   }
 
   private func approval(_ app: InstalledApp) -> some View {
@@ -566,7 +575,11 @@ struct AppsLibraryView: View {
         isOn: Binding(
           get: { app.runApproved },
           set: { on in
-            if on { approving = app } else { attempt { try library.setRunApproved(false, for: app.id) } }
+            if on {
+              approving = app
+            } else {
+              attempt { try library.setRunApproved(false, for: app.id) }
+            }
           })
       ) {
         Text("Agents may run it").font(.ottoDisplay(12.5).weight(.medium))
@@ -599,8 +612,10 @@ struct AppsLibraryView: View {
             attempt { try library.setCategory(category.id, assigned: !on, for: app.id) }
           } label: {
             HStack(spacing: 4) {
-              Image(systemName: on ? "checkmark" : category.symbol).font(.system(size: 10, weight: .semibold))
-              Text(category.name).font(.ottoDisplay(12).weight(on ? .semibold : .regular)).lineLimit(1)
+              Image(systemName: on ? "checkmark" : category.symbol).font(
+                .system(size: 10, weight: .semibold))
+              Text(category.name).font(.ottoDisplay(12).weight(on ? .semibold : .regular))
+                .lineLimit(1)
             }
             .foregroundStyle(on ? palette.onSignal : palette.paper)
             .padding(.horizontal, 9).padding(.vertical, 5)
@@ -621,7 +636,8 @@ struct AppsLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(
               RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
+                .strokeBorder(
+                  palette.paper.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3])))
         }
         .buttonStyle(.plain)
       }
@@ -641,7 +657,11 @@ struct AppsLibraryView: View {
   }
 
   private func beginNaming(_ request: CategoryNaming) {
-    if case .rename(let category) = request { categoryName = category.name } else { categoryName = "" }
+    if case .rename(let category) = request {
+      categoryName = category.name
+    } else {
+      categoryName = ""
+    }
     naming = request
   }
 
@@ -679,8 +699,10 @@ struct AppsLibraryView: View {
       Text("Nothing to show yet. Refresh to look again.")
         .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
     } else {
-      Text("Trending on GitHub and Hugging Face. If one of them doesn't answer, only the other's picks show.")
-        .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
+      Text(
+        "Trending on GitHub and Hugging Face. If one of them doesn't answer, only the other's picks show."
+      )
+      .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
       LazyVStack(spacing: 0) {
         ForEach(candidates) { candidate in
           candidateRow(candidate)
@@ -795,7 +817,8 @@ struct AppsLibraryView: View {
       .textSelection(.enabled)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(8)
-      .background(palette.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+      .background(
+        palette.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
   }
 
   private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content)

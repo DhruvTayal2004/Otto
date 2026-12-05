@@ -12,7 +12,8 @@ struct AppCategoryDefaultsTests {
   func defaults() {
     #expect(
       AppCategory.defaultIDs(
-        for: AppMetadata(displayName: "wan", topics: ["text-to-video"], capability: .videoGeneration))
+        for: AppMetadata(
+          displayName: "wan", topics: ["text-to-video"], capability: .videoGeneration))
         == ["video"])
     #expect(
       AppCategory.defaultIDs(

@@ -108,12 +108,13 @@ public final class AppLibraryStore: ObservableObject {
     self.fileManager = fileManager
     self.catalog = catalog
     self.cloner = cloner
-    root = URL(fileURLWithPath: workspacePath).appending(path: ".otto/apps", directoryHint: .isDirectory)
+    root = URL(fileURLWithPath: workspacePath).appending(
+      path: ".otto/apps", directoryHint: .isDirectory)
     fileURL = root.appending(path: "apps.json")
     let directory =
       approvalsDirectory
       ?? (fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+      ?? URL(fileURLWithPath: NSTemporaryDirectory()))
       .appending(path: "Otto/AppApprovals", directoryHint: .isDirectory)
     approvalsURL = directory.appending(path: "\(Self.spaceKey(root.path)).json")
     approvals =
@@ -471,7 +472,8 @@ public final class AppLibraryStore: ObservableObject {
     let packageURL = folder.appending(path: "package.json")
     var packageJSON: Data?
     // Symlinks were written as plain files, so this only ever reads inside the folder.
-    if let size = try? packageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000 {
+    if let size = try? packageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000
+    {
       packageJSON = try? Data(contentsOf: packageURL)
     }
     return AppRunRecipe.detect(
@@ -485,8 +487,9 @@ public final class AppLibraryStore: ObservableObject {
     else { return 0 }
     var total: Int64 = 0
     for case let url as URL in walker {
-      total += Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?
-        .totalFileAllocatedSize ?? 0)
+      total += Int64(
+        (try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?
+          .totalFileAllocatedSize ?? 0)
     }
     return total
   }

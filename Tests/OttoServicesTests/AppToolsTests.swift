@@ -75,7 +75,8 @@ struct AppToolsTests {
       services, "apps.list", AppListInput(capability: "videoGeneration"), as: AppListOutput.self)
     #expect(videos.apps.isEmpty)
     await #expect(throws: ToolRegistryError.self) {
-      try await call(services, "apps.list", AppListInput(capability: "games"), as: AppListOutput.self)
+      try await call(
+        services, "apps.list", AppListInput(capability: "games"), as: AppListOutput.self)
     }
   }
 

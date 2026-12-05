@@ -81,7 +81,8 @@ public struct AppCategory: Codable, Equatable, Hashable, Identifiable, Sendable 
     self.symbol = symbol
   }
 
-  public static let image = AppCategory(id: "image", name: "Image", isBuiltIn: true, symbol: "photo")
+  public static let image = AppCategory(
+    id: "image", name: "Image", isBuiltIn: true, symbol: "photo")
   public static let video = AppCategory(id: "video", name: "Video", isBuiltIn: true, symbol: "film")
   public static let voice = AppCategory(
     id: "voice", name: "Voice", isBuiltIn: true, symbol: "waveform")
@@ -280,7 +281,8 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
     capability: AppCapability = .tool
   ) -> AppRunRecipe {
     let lower = Set(files.map { $0.lowercased() })
-    let entry = ["app.py", "main.py", "run.py", "server.py", "webui.py"].first(where: lower.contains)
+    let entry = ["app.py", "main.py", "run.py", "server.py", "webui.py"].first(
+      where: lower.contains)
     let isPython =
       lower.contains("requirements.txt") || lower.contains("pyproject.toml")
       || lower.contains("setup.py")
@@ -319,7 +321,8 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
       return AppRunRecipe(kind: .go, setup: ["go build ./..."], run: "go run .")
     }
     if lower.contains("makefile") {
-      return AppRunRecipe(kind: .make, setup: ["make"], notes: "See the README for how to start it.")
+      return AppRunRecipe(
+        kind: .make, setup: ["make"], notes: "See the README for how to start it.")
     }
     if reference.source == .huggingFace, reference.kind == .model {
       let pipeline =
@@ -331,7 +334,8 @@ public struct AppRunRecipe: Codable, Equatable, Sendable {
           "Model weights are not downloaded yet. After approval, fetch them with git lfs pull, "
           + "then load \(reference.fullName) with a \(pipeline). Large models need a GPU.")
     }
-    return AppRunRecipe(kind: .unknown, notes: "Otto could not tell how to run this; see the README.")
+    return AppRunRecipe(
+      kind: .unknown, notes: "Otto could not tell how to run this; see the README.")
   }
 }
 

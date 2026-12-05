@@ -8,11 +8,17 @@ struct AppLibraryTests {
   @Test(
     "GitHub and Hugging Face links parse to trusted parts",
     arguments: [
-      ("https://github.com/comfyanonymous/ComfyUI", AppSource.github, AppRepositoryKind.repository, "comfyanonymous/ComfyUI"),
+      (
+        "https://github.com/comfyanonymous/ComfyUI", AppSource.github, AppRepositoryKind.repository,
+        "comfyanonymous/ComfyUI"
+      ),
       ("https://github.com/owner/repo.git", .github, .repository, "owner/repo"),
       ("github.com/owner/repo/tree/main/src", .github, .repository, "owner/repo"),
       ("owner/repo", .github, .repository, "owner/repo"),
-      ("https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B", .huggingFace, .model, "Wan-AI/Wan2.2-TI2V-5B"),
+      (
+        "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B", .huggingFace, .model,
+        "Wan-AI/Wan2.2-TI2V-5B"
+      ),
       ("hf.co/black-forest-labs/FLUX.1-dev", .huggingFace, .model, "black-forest-labs/FLUX.1-dev"),
       ("https://huggingface.co/spaces/owner/demo", .huggingFace, .space, "owner/demo"),
       ("hf:owner/model", .huggingFace, .model, "owner/model"),

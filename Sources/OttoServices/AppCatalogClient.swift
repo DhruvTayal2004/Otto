@@ -41,7 +41,10 @@ public struct AppCatalogClient: Sendable {
   private let fetch: Fetch
   private let now: @Sendable () -> Date
 
-  public init(fetch: @escaping Fetch = AppCatalogClient.liveFetch, now: @escaping @Sendable () -> Date = { .now }) {
+  public init(
+    fetch: @escaping Fetch = AppCatalogClient.liveFetch,
+    now: @escaping @Sendable () -> Date = { .now }
+  ) {
     self.fetch = fetch
     self.now = now
   }
@@ -141,7 +144,8 @@ public struct AppCatalogClient: Sendable {
   }
 
   public static func parseGitHubSearch(_ data: Data) throws -> [AppCandidate] {
-    guard let root = try object(data) as? [String: Any], let items = root["items"] as? [[String: Any]]
+    guard let root = try object(data) as? [String: Any],
+      let items = root["items"] as? [[String: Any]]
     else { throw AppCatalogError.unavailable("GitHub") }
     return items.compactMap { item in
       guard let fullName = item["full_name"] as? String,
@@ -158,8 +162,10 @@ public struct AppCatalogClient: Sendable {
     let cardSummary = (item["cardData"] as? [String: Any])?["short_description"] as? String
     let summary =
       cardSummary
-      ?? [pipeline.map { $0.replacingOccurrences(of: "-", with: " ").capitalized + " model" },
-        (item["library_name"] as? String).map { "for \($0)" }]
+      ?? [
+        pipeline.map { $0.replacingOccurrences(of: "-", with: " ").capitalized + " model" },
+        (item["library_name"] as? String).map { "for \($0)" },
+      ]
       .compactMap { $0 }.joined(separator: " ")
     let topics = tags.filter { !$0.contains(":") }
     let siblings = (item["siblings"] as? [[String: Any]] ?? []).compactMap { $0["size"] as? Int }
@@ -192,7 +198,8 @@ public struct AppCatalogClient: Sendable {
     return items.compactMap { item in
       guard let id = item["id"] as? String, let reference = AppReference.parse("hf:" + id)
       else { return nil }
-      return AppCandidate(reference: reference, metadata: huggingFaceMetadata(item, reference: reference))
+      return AppCandidate(
+        reference: reference, metadata: huggingFaceMetadata(item, reference: reference))
     }
   }
 
@@ -219,7 +226,8 @@ public struct AppCatalogClient: Sendable {
     switch http.statusCode {
     case 200: break
     case 404, 401: throw AppCatalogError.notFound(url.lastPathComponent)
-    case 403, 429: throw AppCatalogError.rateLimited(host == "api.github.com" ? "GitHub" : "Hugging Face")
+    case 403, 429:
+      throw AppCatalogError.rateLimited(host == "api.github.com" ? "GitHub" : "Hugging Face")
     default: throw AppCatalogError.unavailable(host)
     }
     guard data.count <= maxResponseBytes else { throw AppCatalogError.unavailable(host) }

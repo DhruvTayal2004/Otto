@@ -129,7 +129,9 @@ public struct AppGetTool: OttoTool {
       + "whether the person approved running it. Never run an app's commands unless runApproved "
       + "is true.",
     inputSchema: .objectSchema(
-      properties: ["app": .stringSchema(description: "The app id from apps.list, owner/name, or name")],
+      properties: [
+        "app": .stringSchema(description: "The app id from apps.list, owner/name, or name")
+      ],
       required: ["app"]),
     outputSchema: .objectSchema(), requiredScopes: [.agentRead], riskLevel: .read)
   private let handler: @Sendable (String) async throws -> AppDetailOutput
@@ -281,7 +283,8 @@ extension ApplicationServices {
 
   func appDetail(named name: String) throws -> AppDetailOutput {
     guard let app = appLibrary.app(named: name) else {
-      throw ToolRegistryError.invalidInput(AppLibraryStore.AppError.unknownApp(name).localizedDescription)
+      throw ToolRegistryError.invalidInput(
+        AppLibraryStore.AppError.unknownApp(name).localizedDescription)
     }
     return appDetail(app)
   }
@@ -343,7 +346,8 @@ extension ApplicationServices {
           link: replacement.candidate.reference.webURL.absoluteString,
           reason:
             "Same kind of app, \(replacement.candidate.metadata.popularity) "
-            + "\(replacement.candidate.reference.source == .github ? "stars" : "likes") and trending.")
+            + "\(replacement.candidate.reference.source == .github ? "stars" : "likes") and trending."
+        )
       })
   }
 
@@ -386,7 +390,8 @@ extension ApplicationServices {
 
   func appApproveRun(named name: String) throws -> AppDetailOutput {
     guard let app = appLibrary.app(named: name) else {
-      throw ToolRegistryError.invalidInput(AppLibraryStore.AppError.unknownApp(name).localizedDescription)
+      throw ToolRegistryError.invalidInput(
+        AppLibraryStore.AppError.unknownApp(name).localizedDescription)
     }
     do {
       try appLibrary.setRunApproved(true, for: app.id)
