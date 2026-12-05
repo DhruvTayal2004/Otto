@@ -1,6 +1,7 @@
 import Foundation
 import OttoCore
 import OttoModels
+import OttoRuntime
 import OttoSecurity
 import Testing
 
@@ -121,6 +122,56 @@ struct CodingHandoffTests {
     #expect(text.contains(#"provider "Claude Code" and model "haiku""#))
   }
 
+  @Test func freeRoutesComeFirstAndPaidToolsBecomeFallbacks() {
+    let sources = CodingHandoffSources(
+      installed: [.claudeCode, .codex, .openCode, .openAI], localModel: "local/qwen3:8b",
+      freeTierModels: ["gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile"])
+    let coding = CodingHandoffRouting.rankedRoutes(
+      .automatic, session: .claudeCode, sources: sources)
+    #expect(
+      coding.map(\.model) == [
+        "local/qwen3:8b", "gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile", nil, nil,
+        nil,
+      ])
+    #expect(coding.map(\.provider) == [.openAI, .openAI, .openAI, .codex, .openCode, .openAI])
+    #expect(coding[0].isLocalModel && coding[1].isFreeTier && !coding[3].isFree)
+    // A chosen, installed tool leads; the free routes back it up.
+    let chosen = CodingHandoffRouting.rankedRoutes(
+      CodingHandoffSetting(provider: .codex, model: "gpt-5.6"), session: .claudeCode,
+      sources: sources)
+    #expect(chosen.first == CodingHandoffRoute(provider: .codex, model: "gpt-5.6"))
+    #expect(chosen.dropFirst().first?.isLocalModel == true)
+    // Small jobs try free routes before the session tool's cheaper model.
+    let small = CodingHandoffRouting.rankedSmallJobRoutes(
+      .automatic, session: .claudeCode, sources: sources)
+    #expect(
+      small.prefix(4).map(\.model) == [
+        "local/qwen3:8b", "gemini/gemini-flash-latest", "groq/llama-3.3-70b-versatile", "haiku",
+      ])
+    // Without Otto's harness there are no free routes.
+    let noHarness = CodingHandoffRouting.rankedRoutes(
+      .automatic, session: .claudeCode,
+      sources: CodingHandoffSources(installed: [.codex], freeTierModels: ["gemini/x"]))
+    #expect(noHarness == [CodingHandoffRoute(provider: .codex)])
+  }
+
+  @Test func guidanceNamesFallbacksForUsageAndRateLimits() {
+    let text = CodingHandoffRouting.guidance(for: [
+      CodingHandoffRoute(provider: .openAI, model: "gemini/gemini-flash-latest", isFreeTier: true),
+      CodingHandoffRoute(provider: .codex), CodingHandoffRoute(provider: .openCode),
+      CodingHandoffRoute(provider: .pi),
+    ])
+    #expect(text.contains("free tier, so it spends no paid tokens but is rate-limited"))
+    #expect(
+      text.contains(
+        #"If it reports a usage or rate limit, start the work again with provider "Codex", then with provider "OpenCode"."#
+      ))
+    #expect(!text.contains("Pi"))
+    #expect(
+      !CodingHandoffRouting.guidance(for: [CodingHandoffRoute(provider: .codex)]).contains(
+        "rate limit"))
+  }
+
   @Test func terminalsKimiAndAnUnsetSettingNeverTakeWork() {
     #expect(route(nil, session: .claudeCode, installed: [.codex]) == nil)
     #expect(route(.automatic, session: .shell, installed: [.codex]) == nil)
@@ -187,10 +238,12 @@ struct CodingHandoffTests {
         definition: AgentDefinition(
           provider: .codex, workingDirectory: base.path, launchCommand: "codex",
           permissionMode: "workspaceWrite")))
+    // A private secret store keeps the test away from the developer's real secrets.
+    let secrets = InMemorySecretStore()
     let services = ApplicationServices(
-      store: store, providerAccounts: accounts, workspacePath: base.path)
-    // Pretend this Mac has Codex and OpenCode, without running real detection.
-    _ = await services.providerInstallations.providers { [.codex, .openCode] }
+      store: store, secrets: secrets, providerAccounts: accounts, workspacePath: base.path)
+    // Pretend this Mac has Codex, OpenCode and Otto's harness, without running real detection.
+    _ = await services.providerInstallations.providers { [.codex, .openCode, .openAI] }
     #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
 
     let project = try services.conversationProjects.create(name: "Trigify GTM")
@@ -198,7 +251,18 @@ struct CodingHandoffTests {
     #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
 
     try services.conversationProjects.setCodingHandoff(projectID: project.id, .automatic)
-    #expect(await services.codingHandoffContext(nodeID: nodeID)?.contains("OpenCode") == true)
+    let paid = try #require(await services.codingHandoffContext(nodeID: nodeID))
+    #expect(paid.contains(#"agent.spawn using provider "OpenCode""#))
+    #expect(
+      paid.contains(
+        #"If it reports a usage or rate limit, start the work again with provider "OpenAI API""#))
+
+    // With a free-tier key saved, the free route leads and the paid tools become fallbacks.
+    try await secrets.set("test-key", for: OttoHarnessProvider.gemini.credentialKey)
+    let free = try #require(await services.codingHandoffContext(nodeID: nodeID))
+    #expect(free.contains(#"provider "OpenAI API" and model "gemini/gemini-flash-latest""#))
+    #expect(free.contains("free tier"))
+    #expect(free.contains(#"start the work again with provider "OpenCode""#))
 
     try services.conversationProjects.setSmallJobsHandoff(
       projectID: project.id, CodingHandoffSetting(provider: .codex, model: "gpt-5.4-mini"))
