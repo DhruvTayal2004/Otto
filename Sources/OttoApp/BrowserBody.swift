@@ -1454,7 +1454,8 @@ struct BrowserWebView: NSViewRepresentable {
         nodeID: nodeID,
         pageRevision: request.revision,
         url: decoded.url,
-        message: decoded.message ?? "Browser interaction completed"
+        message: decoded.message ?? "Browser interaction completed",
+        scrolled: decoded.scrolled
       )
     }
 
@@ -1498,6 +1499,7 @@ struct BrowserWebView: NSViewRepresentable {
       var error: String?
       var url: String
       var message: String?
+      var scrolled: Bool?
     }
 
     private struct DOMLocateResult: Codable {
@@ -1632,8 +1634,55 @@ struct BrowserWebView: NSViewRepresentable {
           return result({ok: false, error: 'stale'});
         }
         if (request.kind === 'scroll') {
-          window.scrollBy({left: request.deltaX || 0, top: request.deltaY || 0, behavior: 'instant'});
-          return result({ok: true, message: 'Scrolled page'});
+          // Scroll like a mouse wheel: start from the given element, or from whatever sits under
+          // the middle of the viewport, and move the nearest container that can still scroll
+          // that way. Chat threads and sidebars scroll inside a page that often cannot scroll.
+          const dx = request.deltaX || 0;
+          const dy = request.deltaY || 0;
+          let start = null;
+          if (request.elementID) {
+            start = page.elements.get(request.elementID);
+            if (!start || !start.isConnected) return result({ok: false, error: 'missing'});
+          } else {
+            start = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+            while (start && start.shadowRoot) {
+              const inner = start.shadowRoot.elementFromPoint(innerWidth / 2, innerHeight / 2);
+              if (!inner || inner === start) break;
+              start = inner;
+            }
+          }
+          const pageScroller = document.scrollingElement || document.documentElement;
+          const canMove = (delta, overflow, position, client, total) =>
+            delta !== 0 && /(auto|scroll|overlay)/.test(overflow) && total > client + 1 &&
+            (delta > 0 ? position + client < total - 1 : position > 0);
+          const scrollsThisWay = (node) => {
+            const style = getComputedStyle(node);
+            return canMove(dy, style.overflowY, node.scrollTop, node.clientHeight,
+                           node.scrollHeight) ||
+              canMove(dx, style.overflowX, node.scrollLeft, node.clientWidth,
+                      node.scrollWidth);
+          };
+          let target = pageScroller;
+          for (let node = start; node; node = node.parentElement || node.parentNode?.host) {
+            if (node === pageScroller) break;
+            if (node.nodeType === 1 && scrollsThisWay(node)) { target = node; break; }
+          }
+          const before = {x: target.scrollLeft, y: target.scrollTop};
+          if (target === pageScroller) window.scrollBy({left: dx, top: dy, behavior: 'instant'});
+          else target.scrollBy({left: dx, top: dy, behavior: 'instant'});
+          const movedX = Math.round(target.scrollLeft - before.x);
+          const movedY = Math.round(target.scrollTop - before.y);
+          const what = target === pageScroller ? 'page' : 'scrollable pane';
+          if (movedX === 0 && movedY === 0) {
+            return result({
+              ok: true, scrolled: false,
+              message: `Nothing scrolled: the ${what} is already at its edge`
+            });
+          }
+          return result({
+            ok: true, scrolled: true,
+            message: `Scrolled the ${what} by ${movedX} × ${movedY} px`
+          });
         }
         const element = page.elements.get(request.elementID);
         if (!element || !element.isConnected) return result({ok: false, error: 'missing'});

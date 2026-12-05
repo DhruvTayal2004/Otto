@@ -93,12 +93,17 @@ public struct BrowserTypeInput: Codable, Sendable {
 public struct BrowserScrollInput: Codable, Sendable {
   public var nodeID: UUID
   public var pageRevision: String?
+  public var elementID: String?
   public var deltaX: Double
   public var deltaY: Double
 
-  public init(nodeID: UUID, pageRevision: String? = nil, deltaX: Double = 0, deltaY: Double) {
+  public init(
+    nodeID: UUID, pageRevision: String? = nil, elementID: String? = nil, deltaX: Double = 0,
+    deltaY: Double
+  ) {
     self.nodeID = nodeID
     self.pageRevision = pageRevision
+    self.elementID = elementID
     self.deltaX = deltaX
     self.deltaY = deltaY
   }
@@ -581,12 +586,16 @@ public struct BrowserTypeTool: OttoTool {
 public struct BrowserScrollTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "browser.scroll",
-    description: "Scrolls an inspected browser or GTM Grid page by viewport pixels.",
+    description:
+      "Scrolls an inspected browser or GTM Grid page by viewport pixels, like a mouse wheel over the middle of the page: an inner pane there (a chat thread, a list) scrolls before the page. Pass elementID to scroll the pane that holds that element instead. The result's scrolled is false when nothing moved.",
     inputSchema: .objectSchema(
       properties: [
         "nodeID": .stringSchema(description: "Stable browser or GTM Grid node UUID"),
         "pageRevision": .stringSchema(
           description: "Optional pageRevision returned by browser.inspect"),
+        "elementID": .stringSchema(
+          description:
+            "Optional element ID or exact name from browser.inspect; scrolls the pane holding it"),
         "deltaX": .numberSchema(description: "Horizontal scroll amount in CSS pixels"),
         "deltaY": .numberSchema(description: "Vertical scroll amount in CSS pixels"),
       ],
@@ -609,12 +618,21 @@ public struct BrowserScrollTool: OttoTool {
   {
     try await ensureInteractiveWebSession(
       nodeID: input.nodeID, store: store, runtime: runtime, context: context)
-    let pageRevision = try await runtime.latestPageRevision(nodeID: input.nodeID)
+    let revision: String
+    var elementID: String?
+    if let reference = input.elementID {
+      let resolved = try await runtime.resolveElement(nodeID: input.nodeID, reference: reference)
+      revision = resolved.pageRevision
+      elementID = resolved.elementID
+    } else {
+      revision = try await runtime.latestPageRevision(nodeID: input.nodeID)
+    }
     return try await runtime.interact(
       nodeID: input.nodeID,
       request: BrowserInteractionRequest(
-        revision: pageRevision,
+        revision: revision,
         kind: .scroll,
+        elementID: elementID,
         deltaX: input.deltaX,
         deltaY: input.deltaY
       ))

@@ -1189,7 +1189,7 @@ public struct HermesAdapter: AgentAdapter {
     - browser.sequence {nodeID,steps:[{action,target,text?}]}
     - browser.click {nodeID,elementID,pageRevision?}
     - browser.type {nodeID,elementID,text,pageRevision?}
-    - browser.scroll {nodeID,deltaX,deltaY,pageRevision?}
+    - browser.scroll {nodeID,deltaX,deltaY,elementID?,pageRevision?}
     - browser.screenshot {nodeID}
     - terminal.run {command,x,y,shell?}
     - terminal.wait {terminalID,timeoutMilliseconds?}

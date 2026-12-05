@@ -426,7 +426,7 @@ public actor BrowserRuntime {
         title = "Clicked \(elementName?.isEmpty == false ? elementName! : "page element")"
       case .type:
         title = "Entered text in \(elementName?.isEmpty == false ? elementName! : "field")"
-      case .scroll: title = "Scrolled page"
+      case .scroll: title = result.scrolled == false ? "Nothing scrolled" : "Scrolled page"
       }
       recordActivity(nodeID: nodeID, kind: .interaction, title: title)
       return result

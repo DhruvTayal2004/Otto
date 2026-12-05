@@ -111,12 +111,17 @@ public struct BrowserInteractionResult: Codable, Equatable, Sendable {
   public var pageRevision: String
   public var url: String
   public var message: String
+  /// For a scroll: whether anything actually moved. Nil for other actions.
+  public var scrolled: Bool?
 
-  public init(nodeID: UUID, pageRevision: String, url: String, message: String) {
+  public init(
+    nodeID: UUID, pageRevision: String, url: String, message: String, scrolled: Bool? = nil
+  ) {
     self.nodeID = nodeID
     self.pageRevision = pageRevision
     self.url = url
     self.message = message
+    self.scrolled = scrolled
   }
 }
 

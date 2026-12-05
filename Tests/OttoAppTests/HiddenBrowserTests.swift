@@ -411,3 +411,69 @@ extension HiddenBrowserTests {
     #expect(changed.elements.contains(where: { $0.name == "Otto" }))
   }
 }
+
+extension HiddenBrowserTests {
+  @MainActor
+  private static func openScrollFixture() async throws -> (CanvasStore, BrowserRuntime, UUID) {
+    _ = NSApplication.shared
+    let store = CanvasStore()
+    let runtime = BrowserRuntime()
+    let receipt = store.dispatch(.createNode(kind: .browser, at: WorldPoint(x: 0, y: 0)))
+    let id = try #require(receipt.affectedNodeIDs.first)
+    // A messaging layout: the page cannot scroll; the thread in the middle and a short side list
+    // on the left scroll on their own.
+    let rows = { (prefix: String, count: Int) in
+      (1...count).map { "<button style=\"display:block;height:60px\">\(prefix) \($0)</button>" }
+        .joined()
+    }
+    let html = """
+      <style>html,body{height:100%;margin:0;overflow:hidden}
+      #side{position:fixed;left:0;top:0;width:150px;height:200px;overflow-y:auto}
+      #thread{position:fixed;left:200px;right:0;top:0;bottom:0;overflow-y:auto}</style>
+      <div id="side">\(rows("Contact", 10))</div><div id="thread">\(rows("Message", 60))</div>
+      """
+    let session = BrowserSession(
+      url: "data:text/html;base64," + Data(html.utf8).base64EncodedString())
+    store.dispatch(.setBrowserSession(id: id, session: session))
+    await runtime.synchronize(nodeID: id, session: session)
+    await BrowserRendererPool.configure(store: store, runtime: runtime)
+    return (store, runtime, id)
+  }
+
+  @MainActor
+  private static func top(of name: String, in runtime: BrowserRuntime, _ id: UUID) async throws
+    -> Double
+  {
+    let page = try await runtime.inspectPage(nodeID: id)
+    return try #require(page.elements.first(where: { $0.name == name })).bounds.y
+  }
+
+  @Test @MainActor func scrollMovesThePaneUnderTheMiddleOfTheViewport() async throws {
+    let (store, runtime, id) = try await Self.openScrollFixture()
+    defer {
+      store.dispatch(.closeNode(id))
+      BrowserRendererPool.prune(snapshot: store.snapshot)
+    }
+    let tool = BrowserScrollTool(store: store, runtime: runtime)
+    let context = ToolContext(actorID: "test", scopes: [.canvasRead, .canvasWrite])
+    let threadBefore = try await Self.top(of: "Message 1", in: runtime, id)
+    let sideBefore = try await Self.top(of: "Contact 1", in: runtime, id)
+
+    let down = try await tool.call(BrowserScrollInput(nodeID: id, deltaY: 600), context: context)
+    #expect(down.scrolled == true)
+    #expect(try await Self.top(of: "Message 1", in: runtime, id) == threadBefore - 600)
+    #expect(try await Self.top(of: "Contact 1", in: runtime, id) == sideBefore)
+
+    let side = try await tool.call(
+      BrowserScrollInput(nodeID: id, elementID: "Contact 2", deltaY: 120), context: context)
+    #expect(side.scrolled == true)
+    #expect(try await Self.top(of: "Contact 1", in: runtime, id) == sideBefore - 120)
+
+    let up = try await tool.call(BrowserScrollInput(nodeID: id, deltaY: -5_000), context: context)
+    #expect(up.scrolled == true)
+    let edge = try await tool.call(
+      BrowserScrollInput(nodeID: id, deltaY: -100), context: context)
+    #expect(edge.scrolled == false)
+    #expect(edge.message.hasPrefix("Nothing scrolled"))
+  }
+}
