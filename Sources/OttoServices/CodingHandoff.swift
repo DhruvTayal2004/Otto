@@ -65,6 +65,48 @@ enum CodingHandoffRouting {
     return preferenceOrder.first(where: usable).map { CodingHandoffRoute(provider: $0) }
   }
 
+  /// A known cheaper model inside a tool, used when small jobs stay with the session's own tool.
+  static let cheapModels: [AgentProvider: String] = [.claudeCode: "haiku"]
+
+  /// Where small jobs (summaries, quick lookups, small repetitive tasks) go. Unlike coding, they
+  /// may stay in the session's own tool on a cheaper model, such as Claude Code on Haiku.
+  static func resolveSmallJobs(
+    _ setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>,
+    localModel: String? = nil
+  ) -> CodingHandoffRoute? {
+    guard let setting, session != .shell else { return nil }
+    let model = setting.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let chosenModel = model?.isEmpty == false ? model : nil
+    if let chosen = setting.provider, canTakeWork(chosen),
+      installed.contains(chosen) || chosen == session
+    {
+      // The session's own tool only helps with a different, cheaper model.
+      if chosen == session && chosenModel == nil { return nil }
+      return CodingHandoffRoute(provider: chosen, model: chosenModel)
+    }
+    if let localModel, session != .openAI, installed.contains(.openAI) {
+      return CodingHandoffRoute(provider: .openAI, model: localModel, isLocalModel: true)
+    }
+    if let cheap = cheapModels[session] {
+      return CodingHandoffRoute(provider: session, model: cheap)
+    }
+    return preferenceOrder.first {
+      $0 != session && canTakeWork($0) && installed.contains($0)
+    }.map { CodingHandoffRoute(provider: $0) }
+  }
+
+  static func smallJobsGuidance(for route: CodingHandoffRoute) -> String {
+    let name = route.provider.rawValue
+    let spawn =
+      route.model.map { #"provider "\#(name)" and model "\#($0)""# } ?? #"provider "\#(name)""#
+    let local =
+      route.isLocalModel
+      ? " That model runs on the person's own local server, so it spends no paid tokens." : ""
+    return """
+      Small jobs (project setting): send summaries, quick lookups and small repetitive tasks to       a cheaper agent instead of doing them in this session: start it with agent.spawn using       \(spawn), give it the exact input and the expected output, wait with event.wait, and use       its agent.get_result. Keep anything that needs this conversation's judgement here.\(local)
+      """
+  }
+
   /// The per-turn guidance. Planning, decisions and review stay in the session; self-contained
   /// coding goes to the route's tool, so one subscription is not spent on every edit.
   static func guidance(for route: CodingHandoffRoute) -> String {
@@ -118,8 +160,9 @@ extension ApplicationServices {
   /// Nil when the project does not hand off work or no suitable tool is installed.
   func codingHandoffContext(nodeID: UUID) async -> String? {
     guard
-      let setting = projectChannel(nodeID: nodeID)
-        .flatMap({ conversationProjects.project(channelID: $0) })?.codingHandoff,
+      let project = projectChannel(nodeID: nodeID)
+        .flatMap({ conversationProjects.project(channelID: $0) }),
+      project.codingHandoff != nil || project.smallJobsHandoff != nil,
       let session = store.snapshot.canvases.lazy.flatMap(\.nodes)
         .first(where: { $0.id == nodeID })?.agentDefinition?.provider
     else { return nil }
@@ -129,8 +172,13 @@ extension ApplicationServices {
     let localModel = LocalModelConfiguration.load().map {
       OttoHarnessModelSelection.persistedID(provider: .local, modelID: $0.modelID)
     }
-    return CodingHandoffRouting.resolve(
-      setting, session: session, installed: installed, localModel: localModel
+    let coding = CodingHandoffRouting.resolve(
+      project.codingHandoff, session: session, installed: installed, localModel: localModel
     ).map(CodingHandoffRouting.guidance(for:))
+    let smallJobs = CodingHandoffRouting.resolveSmallJobs(
+      project.smallJobsHandoff, session: session, installed: installed, localModel: localModel
+    ).map(CodingHandoffRouting.smallJobsGuidance(for:))
+    let parts = [coding, smallJobs].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
   }
 }

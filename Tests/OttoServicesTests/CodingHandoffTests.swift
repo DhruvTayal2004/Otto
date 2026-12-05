@@ -80,6 +80,47 @@ struct CodingHandoffTests {
     #expect(text.contains("spends no paid tokens"))
   }
 
+  @Test func smallJobsCanStayInTheSameToolOnACheaperModel() {
+    let small = {
+      (
+        setting: CodingHandoffSetting?, session: AgentProvider, installed: Set<AgentProvider>,
+        local: String?
+      ) in
+      CodingHandoffRouting.resolveSmallJobs(
+        setting, session: session, installed: installed, localModel: local)
+    }
+    #expect(
+      small(
+        CodingHandoffSetting(provider: .claudeCode, model: "haiku"), .claudeCode, [.claudeCode], nil
+      )
+        == CodingHandoffRoute(provider: .claudeCode, model: "haiku"))
+    // The session's own tool without a cheaper model would change nothing.
+    #expect(
+      small(CodingHandoffSetting(provider: .claudeCode), .claudeCode, [.claudeCode], nil) == nil)
+    #expect(
+      small(
+        CodingHandoffSetting(provider: .openCode, model: "small"), .claudeCode, [.openCode], nil)
+        == CodingHandoffRoute(provider: .openCode, model: "small"))
+    // Automatic: a free local model first, then the session tool's cheap model, then another tool.
+    #expect(
+      small(.automatic, .claudeCode, [.claudeCode, .openAI], "local/qwen3:8b")
+        == CodingHandoffRoute(provider: .openAI, model: "local/qwen3:8b", isLocalModel: true))
+    #expect(
+      small(.automatic, .claudeCode, [.claudeCode], nil)
+        == CodingHandoffRoute(provider: .claudeCode, model: "haiku"))
+    #expect(small(.automatic, .codex, [.codex, .openCode], nil)?.provider == .openCode)
+    // A chosen tool that is not installed falls back to automatic.
+    #expect(
+      small(CodingHandoffSetting(provider: .antigravity), .claudeCode, [.claudeCode], nil)?.model
+        == "haiku")
+    #expect(small(nil, .claudeCode, [.claudeCode], nil) == nil)
+    #expect(small(.automatic, .shell, [.codex], nil) == nil)
+    let text = CodingHandoffRouting.smallJobsGuidance(
+      for: CodingHandoffRoute(provider: .claudeCode, model: "haiku"))
+    #expect(text.contains("summaries, quick lookups and small repetitive tasks"))
+    #expect(text.contains(#"provider "Claude Code" and model "haiku""#))
+  }
+
   @Test func terminalsKimiAndAnUnsetSettingNeverTakeWork() {
     #expect(route(nil, session: .claudeCode, installed: [.codex]) == nil)
     #expect(route(.automatic, session: .shell, installed: [.codex]) == nil)
@@ -159,7 +200,15 @@ struct CodingHandoffTests {
     try services.conversationProjects.setCodingHandoff(projectID: project.id, .automatic)
     #expect(await services.codingHandoffContext(nodeID: nodeID)?.contains("OpenCode") == true)
 
+    try services.conversationProjects.setSmallJobsHandoff(
+      projectID: project.id, CodingHandoffSetting(provider: .codex, model: "gpt-5.4-mini"))
+    let both = try #require(await services.codingHandoffContext(nodeID: nodeID))
+    #expect(both.contains("Coding hand-off") && both.contains("Small jobs"))
+
     try services.conversationProjects.setCodingHandoff(projectID: project.id, nil)
+    #expect(
+      await services.codingHandoffContext(nodeID: nodeID)?.contains("Coding hand-off") == false)
+    try services.conversationProjects.setSmallJobsHandoff(projectID: project.id, nil)
     #expect(await services.codingHandoffContext(nodeID: nodeID) == nil)
   }
 

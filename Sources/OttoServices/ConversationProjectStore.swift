@@ -142,6 +142,16 @@ public final class ConversationProjectStore: ObservableObject {
     try persist(next)
   }
 
+  /// Where this project's sessions send small jobs; nil keeps them in the session.
+  public func setSmallJobsHandoff(projectID: UUID, _ setting: CodingHandoffSetting?) throws {
+    guard let index = state.projects.firstIndex(where: { $0.id == projectID }) else {
+      throw ProjectError.unknownProject
+    }
+    var next = state
+    next.projects[index].smallJobsHandoff = setting
+    try persist(next)
+  }
+
   /// Where this project's sessions hand implementation work; nil keeps it in the session.
   public func setCodingHandoff(projectID: UUID, _ setting: CodingHandoffSetting?) throws {
     guard let index = state.projects.firstIndex(where: { $0.id == projectID }) else {

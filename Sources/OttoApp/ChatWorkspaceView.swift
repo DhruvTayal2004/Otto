@@ -1706,21 +1706,48 @@ struct ChatWorkspaceView: View {
     }
   }
 
-  /// Where a project's sessions hand implementation work: off by default, automatic, or a chosen
-  /// installed tool with an optional model. Sessions keep doing all the work themselves unless the
-  /// user turns this on.
+  /// Where a project's sessions hand implementation work and small jobs: off by default,
+  /// automatic, or a chosen installed tool with an optional model. Sessions keep doing all the
+  /// work themselves unless the user turns these on.
   @ViewBuilder private func codingProviderControls(projectID: UUID) -> some View {
-    let current = services.conversationProjects.projects.first { $0.id == projectID }?
-      .codingHandoff
+    let project = services.conversationProjects.projects.first { $0.id == projectID }
+    handoffPicker(
+      "Hand coding to", current: project?.codingHandoff,
+      save: { try services.conversationProjects.setCodingHandoff(projectID: projectID, $0) },
+      caption: { current in
+        current?.provider == nil && current != nil
+          ? "Sessions plan and review here, and hand implementation to your local model if one is set up, otherwise to the best installed tool."
+          : "Sessions plan and review here, and hand implementation to this tool. If it is not installed, the best installed tool stands in."
+      })
+    handoffPicker(
+      "Small jobs to", current: project?.smallJobsHandoff,
+      save: { try services.conversationProjects.setSmallJobsHandoff(projectID: projectID, $0) },
+      caption: { current in
+        current?.provider == nil && current != nil
+          ? "Summaries, quick lookups and small repetitive tasks go to your local model, or a cheaper model of the session's tool (Claude Code uses Haiku)."
+          : "Summaries, quick lookups and small repetitive tasks go to this tool. Pick the session's own tool with a cheaper model to stay in one tool."
+      }
+    )
+    .task {
+      installedCodingProviders =
+        ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
+    }
+  }
+
+  @ViewBuilder private func handoffPicker(
+    _ title: String, current: CodingHandoffSetting?,
+    save persist: @escaping (CodingHandoffSetting?) throws -> Void,
+    caption: (CodingHandoffSetting?) -> String
+  ) -> some View {
     let save: (CodingHandoffSetting?) -> Void = { setting in
       do {
-        try services.conversationProjects.setCodingHandoff(projectID: projectID, setting)
+        try persist(setting)
       } catch {
         projectContextError = error.localizedDescription
       }
     }
     Picker(
-      "Hand coding to",
+      title,
       selection: Binding<CodingHandoffSetting?>(
         get: { current.map { CodingHandoffSetting(provider: $0.provider) } },
         set: { next in
@@ -1743,10 +1770,6 @@ struct ChatWorkspaceView: View {
         Text(SessionLaunchProviderCatalog.title(for: provider))
           .tag(Optional(CodingHandoffSetting(provider: provider)))
       }
-    }
-    .task {
-      installedCodingProviders =
-        ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
     }
     if let current, let provider = current.provider {
       let models = AgentModelCatalog.options(for: provider)
@@ -1771,12 +1794,7 @@ struct ChatWorkspaceView: View {
         }
       }
     }
-    Text(
-      current?.provider == nil && current != nil
-        ? "Sessions plan and review here, and hand implementation to your local model if one is set up, otherwise to the best installed tool."
-        : "Sessions plan and review here, and hand implementation to this tool. If it is not installed, the best installed tool stands in."
-    )
-    .font(.caption).foregroundStyle(.secondary)
+    Text(caption(current)).font(.caption).foregroundStyle(.secondary)
   }
 
   /// What a project does when an agent's account hits its usage limit. Switching needs an
