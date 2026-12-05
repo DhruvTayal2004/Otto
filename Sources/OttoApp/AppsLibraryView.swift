@@ -19,6 +19,11 @@ struct AppsLibraryView: View {
   @State private var removing: InstalledApp?
   @State private var swapping: AppReplacement?
 
+  init(library: AppLibraryStore, selected: String? = nil) {
+    self.library = library
+    _selectedID = State(initialValue: selected)
+  }
+
   enum Mode: String, CaseIterable, Identifiable {
     case library = "Library"
     case explore = "Explore"
@@ -348,7 +353,7 @@ struct AppsLibraryView: View {
         app.reference.source.title, app.metadata.capability.title,
         app.metadata.popularity > 0
           ? "\(app.metadata.popularity.formatted()) \(popularityNoun(app.reference.source))" : nil,
-        app.metadata.license, app.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
+        app.metadata.license, app.sizeBytes.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil },
       ].compactMap { $0 }
     return Text(items.joined(separator: " · ")).font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
   }
