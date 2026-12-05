@@ -109,7 +109,7 @@ public enum ClaudeCodeSignIn {
       process.standardError = FileHandle.nullDevice
       process.standardInput = FileHandle.nullDevice
       do { try process.run() } catch { return Status.unknown }
-      nonisolated(unsafe) let running = process
+      let running = process
       let timedOut = LockedFlag()
       DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
         if running.isRunning {
