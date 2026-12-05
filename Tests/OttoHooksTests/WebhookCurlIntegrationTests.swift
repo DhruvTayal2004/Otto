@@ -22,7 +22,10 @@ struct WebhookCurlIntegrationTests {
     let slug = "integration"
     let secret = "integration-secret-32-bytes-long"
     let service = "io.openotto.hook-test.\(UUID().uuidString)"
-    let secretStore = makeDefaultSecretStore(service: service)
+    // A private secrets file, shared with the daemon below, keeps the test out of the person's
+    // real ~/Library/Application Support/Otto/dev-secrets.json.
+    let secretsFile = root.appending(path: "dev-secrets.json")
+    let secretStore = DevelopmentFileSecretStore(service: service, fileURL: secretsFile)
     try await secretStore.set(secret, for: "routine.webhook.\(routineID.uuidString).secret")
     defer {
       Task { try? await secretStore.delete("routine.webhook.\(routineID.uuidString).secret") }
@@ -77,6 +80,7 @@ struct WebhookCurlIntegrationTests {
     daemon.environment = ProcessInfo.processInfo.environment.merging([
       "OTTO_HOOK_ROUTES": routes.path, "OTTO_HOOK_PORT": String(port),
       "OTTO_HOOK_SECRET_SERVICE": service, "OTTO_CONTROL_SOCKET": socket,
+      DevelopmentFileSecretStore.fileEnvironmentKey: secretsFile.path,
       "OTTO_CONTROL_TOKEN": token,
     ]) { _, new in new }
     daemon.standardOutput = output
