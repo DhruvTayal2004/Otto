@@ -1,6 +1,7 @@
 import Foundation
 import OttoCore
 import OttoModels
+import OttoRuntime
 import OttoSecurity
 import Testing
 
@@ -176,5 +177,68 @@ struct CodingHandoffTests {
     let older = #"{"id":"\#(UUID().uuidString)","name":"Old","isLegacyWorkspace":false}"#
     let decoded = try JSONDecoder().decode(ConversationProject.self, from: Data(older.utf8))
     #expect(decoded.codingHandoff == nil)
+  }
+
+  /// After a restart a chat's node exists but has no runtime yet. Its first follow-up must still
+  /// carry the project's hand-off guidance, with the chosen model.
+  @Test func aRestoredChatStillGetsTheHandoffOnItsFirstPrompt() async throws {
+    let base = FileManager.default.temporaryDirectory.appending(path: "handoff-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: base) }
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    let accounts = ProviderAccountStore(
+      rootDirectory: base.appending(path: "otto"), userHome: base.appending(path: "home"),
+      secrets: InMemorySecretStore())
+    let canvas = OttoCanvas(name: "Main")
+    let store = CanvasStore(
+      snapshot: WorkspaceSnapshot(canvases: [canvas], activeCanvasID: canvas.id))
+    let nodeID = try #require(
+      store.dispatch(.createNode(kind: .agent, at: WorldPoint(x: 0, y: 0))).affectedNodeIDs.first)
+    store.dispatch(
+      .setAgentDefinition(
+        id: nodeID,
+        definition: AgentDefinition(
+          provider: .codex, workingDirectory: base.path, launchCommand: "codex",
+          permissionMode: "workspaceWrite")))
+    let services = ApplicationServices(
+      store: store, secrets: InMemorySecretStore(), providerAccounts: accounts,
+      workspacePath: base.path)
+    _ = await services.providerInstallations.providers { [.codex, .openCode] }
+    let project = try services.conversationProjects.create(name: "Restored")
+    try services.conversationProjects.select(channelID: nodeID, projectID: project.id)
+    try services.conversationProjects.setCodingHandoff(
+      projectID: project.id, CodingHandoffSetting(provider: .openCode, model: "opencode/free"))
+    await services.installMemoryBootstrapProvider()
+
+    let prompts = PromptLog()
+    _ = try await services.supervisor.spawnOneShot(
+      adapter: PromptRecordingAdapter(log: prompts),
+      request: AgentLaunchRequest(workspacePath: base.path, prompt: "Write the parser"),
+      id: nodeID)
+    let sent = try #require(await prompts.prompts.first)
+    #expect(sent.contains(#"provider "OpenCode" and model "opencode/free""#))
+    #expect(sent.contains("Write the parser"))
+    await services.supervisor.stopAll()
+  }
+}
+
+private actor PromptLog {
+  var prompts: [String] = []
+  func record(_ prompt: String?) { prompts.append(prompt ?? "") }
+}
+
+private struct PromptRecordingAdapter: AgentAdapter {
+  let provider = AgentProvider.codex
+  let log: PromptLog
+
+  func detectInstallation() async -> InstallationStatus {
+    .installed(path: "/bin/sh", version: "fixture")
+  }
+
+  func availableModels() async -> [AgentModel] { [] }
+
+  func buildLaunchSpec(_ request: AgentLaunchRequest) async throws -> ProcessLaunchSpec {
+    await log.record(request.prompt)
+    return ProcessLaunchSpec(
+      executable: "/bin/sh", arguments: ["-c", "true"], workingDirectory: request.workspacePath)
   }
 }
