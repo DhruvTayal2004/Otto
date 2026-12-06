@@ -118,7 +118,7 @@ public struct OrchestrationCreateTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "orchestration.create",
     description:
-      "Creates one bounded orchestration contract with explicit acceptance criteria. Workers can be any installed coding agent except Kimi; the reviewer is Claude Code or Codex. Each assignment may choose its provider, model, and internal execution strategy.",
+      "Creates one bounded orchestration contract with explicit acceptance criteria. Workers can be any installed coding agent except Shell and Kimi; the reviewer must be Claude Code or Codex. Each assignment may choose its provider, model, and internal execution strategy.",
     inputSchema: .objectSchema(
       properties: [
         "objective": .stringSchema(),
@@ -130,7 +130,9 @@ public struct OrchestrationCreateTool: OttoTool {
               "expectedOutput": .stringSchema(
                 description: "Concrete result the worker must return"),
               "provider": .stringSchema(
-                description: "Optional worker provider: any installed coding agent except Kimi"),
+                description:
+                  "Optional worker provider: Claude Code, Codex, OpenAI API, Cursor, Grok, Hermes, OpenCode, Pi, or Antigravity"
+              ),
               "model": .stringSchema(description: "Optional provider model identifier"),
               "executionStrategy": .stringSchema(
                 description:
@@ -138,7 +140,8 @@ public struct OrchestrationCreateTool: OttoTool {
               ),
             ],
             required: ["title", "expectedOutput"])),
-        "reviewerProvider": .stringSchema(), "maximumRounds": .numberSchema(),
+        "reviewerProvider": .stringSchema(description: "Claude Code or Codex"),
+        "maximumRounds": .numberSchema(),
         "permissionGrant": .stringSchema(), "maximumWorkers": .numberSchema(),
         "billingMode": .stringSchema(), "maximumEstimatedCost": .numberSchema(),
       ],

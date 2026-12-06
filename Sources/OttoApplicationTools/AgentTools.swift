@@ -147,11 +147,13 @@ public struct AgentSpawnTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "agent.spawn",
     description:
-      "Opens a Claude Code, Codex, Hermes, Kimi, or shell agent in a workspace resource. Coding-agent prompts use a structured conversation session; the raw provider terminal remains available separately.",
+      "Opens a coding agent (Claude Code, Codex, OpenAI API, Cursor, Grok, Hermes, Kimi, OpenCode, Pi, or Antigravity) or a shell in a workspace resource. Coding-agent prompts use a structured conversation session; the raw provider terminal remains available separately.",
     inputSchema: .objectSchema(
       properties: [
         "provider": .stringSchema(
-          description: "Agent provider: Claude Code, Codex, Hermes, Kimi, or Shell"),
+          description:
+            "Agent provider: Claude Code, Codex, OpenAI API, Cursor, Grok, Hermes, Kimi, OpenCode, Pi, Antigravity, or Shell"
+        ),
         "displayName": .stringSchema(description: "Stable user-facing name for the agent"),
         "prompt": .stringSchema(description: "Task for the agent to complete"),
         "workingDirectory": .stringSchema(

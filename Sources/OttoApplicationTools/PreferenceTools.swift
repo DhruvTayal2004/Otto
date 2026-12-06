@@ -164,7 +164,8 @@ public struct AgentSetPermissionDefaultTool: OttoTool {
       properties: [
         "provider": .stringSchema(
           description:
-            "claudeCode, codex, cursor, grok, hermes, kimi, openCode, pi, antigravity, or shell"),
+            "Claude Code, Codex, OpenAI API, Cursor, Grok, Hermes, Kimi, OpenCode, Pi, Antigravity, or Shell"
+        ),
         "permissionMode": .stringSchema(description: "readOnly, workspaceWrite, or unrestricted"),
       ],
       required: ["provider", "permissionMode"]
