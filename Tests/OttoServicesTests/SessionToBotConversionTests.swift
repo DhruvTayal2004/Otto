@@ -170,7 +170,7 @@ struct SessionToBotConversionTests {
     #expect(title == "Find affiliate offers EMI calculators")
     #expect(
       SessionBotDrafting.jobTitle(
-        workTitle: "Affiliate research", sessionName: "S", messages: messages)
+        workTitle: "Affiliate research", sessionName: "S", messages: [])
         == "Affiliate research")
 
     let summary = SessionBotDrafting.historySummary(sessionName: "KitnaEMI", messages: messages)

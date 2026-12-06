@@ -114,11 +114,13 @@ public enum SessionBotDrafting {
   public static func jobTitle(workTitle: String?, sessionName: String, messages: [Message])
     -> String
   {
+    // The first request is what the session was for; the work title follows the latest prompt,
+    // which is often a passing instruction ("hand coding to OpenCode").
     let candidates = [
-      workTitle,
       messages.first(where: \.isUser).map {
         AgentWorkTitleGenerator.deterministicTitle(for: $0.text)
       },
+      workTitle,
       sessionName,
     ]
     let title =
