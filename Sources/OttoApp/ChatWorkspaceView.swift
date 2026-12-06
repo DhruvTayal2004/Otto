@@ -509,7 +509,7 @@ struct ChatWorkspaceView: View {
           try services.saveRoutingCostTable($0, title: SessionLaunchProviderCatalog.title(for:))
         },
         openFile: {
-          if let url = try? services.prepareRoutingCostTableFile() { NSWorkspace.shared.open(url) }
+          NSWorkspace.shared.open(try services.prepareRoutingCostTableFile())
         })
     }
     .sheet(isPresented: $showingHire) {

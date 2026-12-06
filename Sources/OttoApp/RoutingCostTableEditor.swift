@@ -11,13 +11,13 @@ struct RoutingCostTableEditor: View {
   @State private var rawError: String?
   @State private var saveError: String?
   let save: (RoutingCostTable) throws -> Void
-  let openFile: () -> Void
+  let openFile: () throws -> Void
 
   init(
     table: RoutingCostTable, save: @escaping (RoutingCostTable) throws -> Void,
-    openFile: @escaping () -> Void
+    openFile: @escaping () throws -> Void
   ) {
-    _rows = State(initialValue: table.entries.map(Row.init))
+    _rows = State(initialValue: table.entries.map { Row($0) })
     self.save = save
     self.openFile = openFile
   }
@@ -30,8 +30,11 @@ struct RoutingCostTableEditor: View {
     var cost: Int
     var ability: Int
     var note: String
+    /// Rows Otto ships keep their tool and model; only rows the person added can be removed.
+    let isBuiltIn: Bool
 
-    init(_ entry: RoutingCostEntry) {
+    init(_ entry: RoutingCostEntry, isBuiltIn: Bool? = nil) {
+      self.isBuiltIn = isBuiltIn ?? RoutingCostTable.isBuiltIn(entry)
       provider = entry.provider
       model = entry.model ?? ""
       cost = entry.cost
@@ -108,7 +111,7 @@ struct RoutingCostTableEditor: View {
       Divider()
       HStack {
         Button {
-          rows.append(Row(.init(provider: .openAI, model: "", cost: 1, ability: 3)))
+          rows.append(Row(.init(provider: .openAI, cost: 1, ability: 3), isBuiltIn: false))
         } label: {
           Label("Add row", systemImage: "plus")
         }
@@ -118,7 +121,7 @@ struct RoutingCostTableEditor: View {
         .font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("Restore Otto's estimates") {
-          rows = RoutingCostTable.defaults.entries.map(Row.init)
+          rows = RoutingCostTable.defaults.entries.map { Row($0) }
         }
         .help(
           "Put every row back to Otto's starting values. Nothing is saved until you click Save.")
@@ -145,7 +148,7 @@ struct RoutingCostTableEditor: View {
   }
 
   private func rowEditor(_ row: Binding<Row>, index: Int) -> some View {
-    let builtIn = RoutingCostTable.isBuiltIn(row.wrappedValue.entry)
+    let builtIn = row.wrappedValue.isBuiltIn
     let current = row.wrappedValue.provider
     let tools = Self.providers.contains(current) ? Self.providers : Self.providers + [current]
     return HStack(spacing: 10) {
@@ -154,9 +157,9 @@ struct RoutingCostTableEditor: View {
           Text(SessionLaunchProviderCatalog.title(for: $0)).tag($0)
         }
       }
-      .labelsHidden().frame(width: 140)
+      .labelsHidden().frame(width: 140).disabled(builtIn)
       TextField("Model", text: row.model, prompt: Text("Tool default"))
-        .textFieldStyle(.roundedBorder).frame(width: 150)
+        .textFieldStyle(.roundedBorder).frame(width: 150).disabled(builtIn)
       Picker("Cost", selection: row.cost) {
         ForEach(0..<5, id: \.self) { level in
           Label {
@@ -182,7 +185,9 @@ struct RoutingCostTableEditor: View {
         if builtIn {
           Image(systemName: "lock")
             .foregroundStyle(.tertiary)
-            .help("Built into Otto. You can change its values, but not remove it.")
+            .help(
+              "Built into Otto. You can change its cost, ability and note, but not its tool or model, and it can't be removed."
+            )
             .accessibilityLabel("Built-in row")
         } else {
           Button {
@@ -217,10 +222,12 @@ struct RoutingCostTableEditor: View {
         Text("The same table as JSON. Switch Advanced off to go back to the form.")
           .font(.caption).foregroundStyle(.secondary)
         Spacer()
-        Button("Open file in editor…", action: openFile)
-          .help(
-            "Open routing-costs.json in your text editor. Save here first to keep changes made in this window."
-          )
+        Button("Open file in editor…") {
+          do { try openFile() } catch { saveError = error.localizedDescription }
+        }
+        .help(
+          "Open routing-costs.json in your text editor. Save here first to keep changes made in this window."
+        )
       }
       TextEditor(text: $rawText)
         .font(.system(.callout, design: .monospaced))
@@ -241,7 +248,7 @@ struct RoutingCostTableEditor: View {
           rawError = nil
           showsAdvanced = true
         } else if let parsed = parseRaw() {
-          rows = parsed.entries.map(Row.init)
+          rows = parsed.entries.map { Row($0) }
           showsAdvanced = false
         }
       })
