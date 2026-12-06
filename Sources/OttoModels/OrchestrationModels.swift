@@ -91,6 +91,32 @@ public struct OrchestrationAssignment: Identifiable, Codable, Equatable, Sendabl
   }
 }
 
+extension OrchestrationAssignment {
+  /// Agents create assignments from just a title and an expected output (the tool's schema does
+  /// not even allow an id or status), so a new id and the pending status are filled in here.
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      id: try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
+      title: try values.decode(String.self, forKey: .title),
+      expectedOutput: try values.decode(String.self, forKey: .expectedOutput),
+      provider: try values.decodeIfPresent(AgentProvider.self, forKey: .provider),
+      model: try values.decodeIfPresent(String.self, forKey: .model),
+      executionStrategy: try values.decodeIfPresent(
+        AgentExecutionStrategy.self, forKey: .executionStrategy),
+      workerNodeID: try values.decodeIfPresent(UUID.self, forKey: .workerNodeID),
+      worktreePath: try values.decodeIfPresent(String.self, forKey: .worktreePath),
+      status: try values.decodeIfPresent(OrchestrationAssignmentStatus.self, forKey: .status)
+        ?? .pending,
+      result: try values.decodeIfPresent(String.self, forKey: .result),
+      executionID: try values.decodeIfPresent(UUID.self, forKey: .executionID),
+      resultRound: try values.decodeIfPresent(Int.self, forKey: .resultRound),
+      evidence: try values.decodeIfPresent([String].self, forKey: .evidence),
+      baseRevision: try values.decodeIfPresent(String.self, forKey: .baseRevision),
+      completedRevision: try values.decodeIfPresent(String.self, forKey: .completedRevision))
+  }
+}
+
 public enum OrchestrationBillingMode: String, Codable, CaseIterable, Sendable {
   case subscription
   case metered

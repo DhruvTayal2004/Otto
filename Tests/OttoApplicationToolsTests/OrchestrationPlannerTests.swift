@@ -55,4 +55,17 @@ struct OrchestrationPlannerTests {
         context: ToolContext(actorID: "test", scopes: [.agentControl]))
     }
   }
+
+  @Test func assignmentsDecodeFromWhatAnAgentSends() throws {
+    let json = #"{"title":"A","expectedOutput":"Code"}"#
+    let assignment = try JSONDecoder().decode(OrchestrationAssignment.self, from: Data(json.utf8))
+    #expect(assignment.title == "A" && assignment.status == .pending && assignment.provider == nil)
+    // A stored assignment keeps every field through a round trip.
+    var stored = OrchestrationAssignment(
+      title: "B", expectedOutput: "Code", provider: .openCode, status: .running)
+    stored.evidence = ["log"]
+    let decoded = try JSONDecoder().decode(
+      OrchestrationAssignment.self, from: try JSONEncoder().encode(stored))
+    #expect(decoded == stored)
+  }
 }
