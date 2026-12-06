@@ -994,10 +994,8 @@ public struct AgentSendPromptTool: OttoTool {
     guard let adapter = adapters.first(where: { $0.provider == completed.provider }) else {
       throw ToolRegistryError.invalidInput("Provider cannot continue this agent")
     }
-    let fallback = await worktreeSessions.handle(for: input.agentID)?.path ?? workspacePath
-    let workingDirectory = try resolvedWorkingDirectory(input.workingDirectory, fallback: fallback)
-    // Continuations must keep the node's configured permission mode, model, and effort — a
-    // bypass-permissions agent should not silently fall back to approval prompts mid-thread.
+    // Continuations must keep the node's configured folder, permission mode, model, and effort —
+    // a bypass-permissions agent should not silently fall back to approval prompts mid-thread.
     let savedDefinition: AgentDefinition?
     if let store {
       savedDefinition = try? await store.requiredNode(input.agentID, context: context)
@@ -1005,6 +1003,10 @@ public struct AgentSendPromptTool: OttoTool {
     } else {
       savedDefinition = nil
     }
+    let fallback =
+      await worktreeSessions.handle(for: input.agentID)?.path
+      ?? savedDefinition?.workingDirectory ?? workspacePath
+    let workingDirectory = try resolvedWorkingDirectory(input.workingDirectory, fallback: fallback)
     let request = AgentLaunchRequest(
       workspacePath: workingDirectory,
       prompt: input.prompt,
@@ -1168,9 +1170,11 @@ public struct AgentResumeTool: OttoTool {
     else {
       throw ToolRegistryError.invalidInput("Provider does not support session resume")
     }
-    let workingDirectory = await worktreeSessions.handle(for: input.agentID)?.path ?? workspacePath
     let savedDefinition = try? await store?.requiredNode(input.agentID, context: context)
       .agentDefinition
+    let workingDirectory =
+      await worktreeSessions.handle(for: input.agentID)?.path
+      ?? savedDefinition?.workingDirectory ?? workspacePath
     let restored = ProviderSessionStore.restore(
       provider: snapshot.provider,
       workingDirectory: workingDirectory,
@@ -1183,8 +1187,8 @@ public struct AgentResumeTool: OttoTool {
       request: AgentLaunchRequest(
         workspacePath: workingDirectory,
         prompt: input.prompt,
-        model: input.model,
-        effort: input.effort,
+        model: input.model ?? savedDefinition?.model,
+        effort: input.effort ?? savedDefinition?.effort,
         executionStrategy: input.executionStrategy
           ?? savedDefinition?.effectiveExecutionStrategy ?? .direct,
         permissionMode: input.permissionMode,
