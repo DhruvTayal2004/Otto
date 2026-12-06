@@ -68,6 +68,32 @@ public struct OrchestrationReviewInput: Codable, Sendable {
   public var simplicityFinding: String
   public var evidence: [String]
   public var correctionAssignmentIDs: [UUID]
+
+  public init(
+    round: Int, verdict: OrchestrationReviewVerdict, findings: [String],
+    simplicityFinding: String, evidence: [String] = [], correctionAssignmentIDs: [UUID] = []
+  ) {
+    self.round = round
+    self.verdict = verdict
+    self.findings = findings
+    self.simplicityFinding = simplicityFinding
+    self.evidence = evidence
+    self.correctionAssignmentIDs = correctionAssignmentIDs
+  }
+
+  /// The schema leaves `evidence` and `correctionAssignmentIDs` optional, so a passing review
+  /// can omit them.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      round: try container.decode(Int.self, forKey: .round),
+      verdict: try container.decode(OrchestrationReviewVerdict.self, forKey: .verdict),
+      findings: try container.decode([String].self, forKey: .findings),
+      simplicityFinding: try container.decode(String.self, forKey: .simplicityFinding),
+      evidence: try container.decodeIfPresent([String].self, forKey: .evidence) ?? [],
+      correctionAssignmentIDs: try container.decodeIfPresent(
+        [UUID].self, forKey: .correctionAssignmentIDs) ?? [])
+  }
 }
 
 public struct OrchestrationReadTool: OttoTool {

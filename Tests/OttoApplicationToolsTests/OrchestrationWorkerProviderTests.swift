@@ -60,6 +60,42 @@ struct OrchestrationWorkerProviderTests {
     _ = try await create(worker: .openCode, reviewer: .codex)
   }
 
+  @Test("Agents can create a run from the JSON the published schema allows")
+  func createsFromSchemaShapedJSON() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "orch-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let registry = ToolRegistry()
+    try await registry.register(
+      OrchestrationCreateTool(
+        store: OrchestrationRunStore(fileURL: folder.appending(path: "run.json"))))
+    // Exactly what a model sends: assignments carry only the schema's fields, no id or status.
+    let json = """
+      {"objective":"Add pow","acceptanceCriteria":["pow works"],
+       "assignments":[{"title":"Implement pow","expectedOutput":"A commit","provider":"OpenCode"}],
+       "reviewerProvider":"Claude Code","maximumRounds":1,"permissionGrant":"workspaceWrite",
+       "maximumWorkers":1,"billingMode":"metered","maximumEstimatedCost":0.5}
+      """
+    let run = try await registry.call(
+      name: "orchestration.create",
+      input: JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)),
+      context: ToolContext(actorID: "test", scopes: [.agentControl])
+    ).decode(OrchestrationRun.self)
+    let assignment = try #require(run.assignments.first)
+    #expect(assignment.provider == .openCode)
+    #expect(assignment.status == .pending)
+  }
+
+  @Test("A review with only the schema's required fields is accepted")
+  func reviewFromSchemaShapedJSON() throws {
+    let json = """
+      {"round":1,"verdict":"pass","findings":["Meets the criteria"],"simplicityFinding":"Nothing to remove"}
+      """
+    let input = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+    let review = try input.decode(OrchestrationReviewInput.self)
+    #expect(review.evidence.isEmpty)
+    #expect(review.correctionAssignmentIDs.isEmpty)
+  }
+
   @Test("Every provider is either accepted or refused with a reason, never silently")
   func everyProviderHasAnAnswer() {
     let refused = AgentProvider.allCases.filter {

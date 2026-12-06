@@ -89,6 +89,31 @@ public struct OrchestrationAssignment: Identifiable, Codable, Equatable, Sendabl
     self.baseRevision = baseRevision
     self.completedRevision = completedRevision
   }
+
+  /// `orchestration.create` receives assignments as plain JSON with only the planning fields, so
+  /// `id` and `status` fall back to the same defaults as the memberwise initializer.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      id: try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
+      title: try container.decode(String.self, forKey: .title),
+      expectedOutput: try container.decode(String.self, forKey: .expectedOutput),
+      provider: try container.decodeIfPresent(AgentProvider.self, forKey: .provider),
+      model: try container.decodeIfPresent(String.self, forKey: .model),
+      executionStrategy: try container.decodeIfPresent(
+        AgentExecutionStrategy.self, forKey: .executionStrategy),
+      workerNodeID: try container.decodeIfPresent(UUID.self, forKey: .workerNodeID),
+      worktreePath: try container.decodeIfPresent(String.self, forKey: .worktreePath),
+      status: try container.decodeIfPresent(OrchestrationAssignmentStatus.self, forKey: .status)
+        ?? .pending,
+      result: try container.decodeIfPresent(String.self, forKey: .result),
+      executionID: try container.decodeIfPresent(UUID.self, forKey: .executionID),
+      resultRound: try container.decodeIfPresent(Int.self, forKey: .resultRound),
+      evidence: try container.decodeIfPresent([String].self, forKey: .evidence),
+      baseRevision: try container.decodeIfPresent(String.self, forKey: .baseRevision),
+      completedRevision: try container.decodeIfPresent(String.self, forKey: .completedRevision)
+    )
+  }
 }
 
 public enum OrchestrationBillingMode: String, Codable, CaseIterable, Sendable {
