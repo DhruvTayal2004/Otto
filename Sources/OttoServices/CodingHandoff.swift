@@ -348,4 +348,17 @@ extension ApplicationServices {
     }
     return url
   }
+
+  /// The table as "Automatic" sees it now: Otto's estimates with the person's edits applied.
+  public func routingCostTableForEditing() -> RoutingCostTable {
+    RoutingCostTable.load(overridesAt: routingCostTableURL)
+  }
+
+  /// Saves edits from the cost table editor. Throws plain-English problems instead of saving
+  /// a table that routing could not use.
+  public func saveRoutingCostTable(
+    _ table: RoutingCostTable, title: (AgentProvider) -> String = \.rawValue
+  ) throws {
+    try table.save(to: routingCostTableURL, title: title)
+  }
 }

@@ -87,6 +87,7 @@ struct ChatWorkspaceView: View {
 
   @State private var showingProjectContext = false
   @State private var showingCreateProject = false
+  @State private var showingCostTableEditor = false
   @State private var projectCreationChannelID: UUID?
   @State private var newSessionProjectID: UUID?
   @State private var initializedSessionProject = false
@@ -500,6 +501,16 @@ struct ChatWorkspaceView: View {
           showingSessionCreator = true
         }
       }
+    }
+    .sheet(isPresented: $showingCostTableEditor) {
+      RoutingCostTableEditor(
+        table: services.routingCostTableForEditing(),
+        save: {
+          try services.saveRoutingCostTable($0, title: SessionLaunchProviderCatalog.title(for:))
+        },
+        openFile: {
+          if let url = try? services.prepareRoutingCostTableFile() { NSWorkspace.shared.open(url) }
+        })
     }
     .sheet(isPresented: $showingHire) {
       HireBotSheet(services: services, hired: selectHiredBot)
@@ -1733,11 +1744,8 @@ struct ChatWorkspaceView: View {
         ((try? await services.providerAvailability()) ?? []).filter(\.installed).map(\.provider)
     }
     Button("Edit cost table…") {
-      do {
-        NSWorkspace.shared.open(try services.prepareRoutingCostTableFile())
-      } catch {
-        projectContextError = error.localizedDescription
-      }
+      showingProjectContext = false
+      showingCostTableEditor = true
     }
     Text(
       "Automatic weighs each tool's cost (0 free to 4 premium) and ability (1 to 5). The values are starting estimates; edit them to match your plans and keys."

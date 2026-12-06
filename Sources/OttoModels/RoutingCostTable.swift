@@ -96,3 +96,136 @@ public struct RoutingCostTable: Codable, Equatable, Sendable {
     return defaults.merging(overrides)
   }
 }
+
+/// Editing support, so people can change the table in a form instead of a JSON file.
+extension RoutingCostTable {
+  /// Names for each cost level, 0 to 4.
+  public static let costNames = ["Free", "Low", "Medium", "High", "Premium"]
+  /// Names for each ability level, 1 to 5.
+  public static let abilityNames = ["Basic", "Light work", "Solid", "Strong", "Best available"]
+
+  /// Whether Otto ships a row for this tool and model. Saved files only override built-in rows,
+  /// so removing one would bring it straight back.
+  public static func isBuiltIn(_ entry: RoutingCostEntry) -> Bool {
+    defaults.entries.contains { $0.provider == entry.provider && $0.model == entry.model }
+  }
+
+  /// Blank models and notes become nil and surrounding spaces are dropped.
+  public func normalized() -> RoutingCostTable {
+    RoutingCostTable(
+      entries: entries.map { entry in
+        var next = entry
+        next.model = Self.trimmed(entry.model)
+        next.note = Self.trimmed(entry.note)
+        return next
+      })
+  }
+
+  /// Everything that stops the table from being saved, in plain English. Rows count from 1.
+  public func problems(title: (AgentProvider) -> String = \.rawValue) -> [String] {
+    var found: [String] = []
+    var seen: [String: Int] = [:]
+    for (index, entry) in normalized().entries.enumerated() {
+      let row = "Row \(index + 1) (\(title(entry.provider)))"
+      if entry.provider == .shell { found.append("\(row): Shell can't take work. Pick a tool.") }
+      if let model = entry.model {
+        if model.dropLast().contains("*") || model == "*" {
+          found.append(
+            "\(row): a * can only go at the end of a model name, like gemini/*. Leave the model empty to cover every model."
+          )
+        }
+        if model.contains(where: \.isWhitespace) {
+          found.append("\(row): model names can't contain spaces.")
+        }
+      }
+      if !(0...4).contains(entry.cost) {
+        found.append("\(row): cost must be from 0 (free) to 4 (premium).")
+      }
+      if !(1...5).contains(entry.ability) {
+        found.append("\(row): ability must be from 1 (basic) to 5 (best available).")
+      }
+      let key = "\(entry.provider.rawValue)\u{0}\(entry.model ?? "")"
+      if let first = seen[key] {
+        let model = entry.model.map { "model \"\($0)\"" } ?? "the tool's default model"
+        found.append(
+          "Rows \(first) and \(index + 1) both set \(title(entry.provider)) with \(model). Remove one."
+        )
+      } else {
+        seen[key] = index + 1
+      }
+    }
+    return found
+  }
+
+  /// The table as the JSON people can edit by hand.
+  public func jsonText() throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return String(decoding: try encoder.encode(self), as: UTF8.self)
+  }
+
+  /// Reads hand-edited JSON, explaining what is wrong in plain words when it can't.
+  public static func parse(jsonText text: String) throws -> RoutingCostTable {
+    do {
+      return try JSONDecoder().decode(RoutingCostTable.self, from: Data(text.utf8))
+    } catch let error as DecodingError {
+      throw RoutingCostTableError.unreadable(Self.explain(error))
+    }
+  }
+
+  /// Checks the table and writes it where `load(overridesAt:)` reads it.
+  public func save(to url: URL, title: (AgentProvider) -> String = \.rawValue) throws {
+    let table = normalized()
+    let problems = table.problems(title: title)
+    guard problems.isEmpty else { throw RoutingCostTableError.invalid(problems) }
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(try table.jsonText().utf8).write(to: url, options: .atomic)
+  }
+
+  private static func trimmed(_ text: String?) -> String? {
+    let value = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return value?.isEmpty == false ? value : nil
+  }
+
+  private static func explain(_ error: DecodingError) -> String {
+    func place(_ path: [CodingKey]) -> String {
+      let row = path.first { $0.intValue != nil }?.intValue.map { "row \($0 + 1)" }
+      let field = path.last { $0.intValue == nil && $0.stringValue != "entries" }?.stringValue
+      return [row, field.map { "\"\($0)\"" }].compactMap { $0 }.joined(separator: ", ")
+    }
+    switch error {
+    case .dataCorrupted(let context) where context.codingPath.isEmpty:
+      return "This isn't valid JSON. Check for a missing comma, quote or bracket."
+    case .dataCorrupted(let context):
+      let spot = place(context.codingPath)
+      if context.codingPath.last?.stringValue == "provider" {
+        return
+          "In \(spot), that tool name isn't one Otto knows. Use a name like \"Claude Code\" or \"OpenCode\"."
+      }
+      return "In \(spot), the value isn't valid."
+    case .keyNotFound(let key, let context):
+      let spot = place(context.codingPath)
+      return spot.isEmpty
+        ? "The \"\(key.stringValue)\" list is missing."
+        : "In \(spot), \"\(key.stringValue)\" is missing."
+    case .typeMismatch(_, let context), .valueNotFound(_, let context):
+      return
+        "In \(place(context.codingPath)), the value has the wrong type. Costs and abilities are whole numbers; models and notes are text in quotes."
+    @unknown default:
+      return "The file couldn't be read."
+    }
+  }
+}
+
+public enum RoutingCostTableError: LocalizedError, Equatable {
+  case unreadable(String)
+  case invalid([String])
+
+  public var errorDescription: String? {
+    switch self {
+    case .unreadable(let reason): reason
+    case .invalid(let problems): problems.joined(separator: "\n")
+    }
+  }
+}
