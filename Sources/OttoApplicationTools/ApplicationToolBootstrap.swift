@@ -30,6 +30,7 @@ public enum ApplicationToolBootstrap {
     agentBrowserOpenHandler: AgentBrowserOpenHandler? = nil,
     brain: ProjectBrainStore? = nil,
     projectContext: (@Sendable (ToolContext) async -> ConversationProjectContext?)? = nil,
+    orchestrationPlanner: OrchestrationWorkerPlanner? = nil,
     projectDocumentPath: ProjectDocumentPathResolver? = nil,
     brainResolver: (@Sendable (ToolContext) async throws -> ProjectBrainStore)? = nil,
     personalMemory: CompactMemoryStore? = nil,
@@ -190,7 +191,8 @@ public enum ApplicationToolBootstrap {
     }
     try await registry.register(OrchestrationReadTool(store: orchestration))
     try await registry.register(
-      OrchestrationCreateTool(store: orchestration, projectContext: projectContext))
+      OrchestrationCreateTool(
+        store: orchestration, projectContext: projectContext, planner: orchestrationPlanner))
     try await registry.register(OrchestrationBeginWorkersTool(store: orchestration))
     try await registry.register(OrchestrationClaimAssignmentTool(store: orchestration))
     try await registry.register(OrchestrationReportAssignmentTool(store: orchestration))

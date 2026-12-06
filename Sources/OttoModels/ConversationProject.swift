@@ -15,10 +15,14 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
   /// Where this project's sessions hand implementation work, keeping planning and review in the
   /// session itself. Nil keeps all work in the session, as before.
   public var codingHandoff: CodingHandoffSetting?
+  /// Where summaries, quick lookups and small repetitive tasks go, ideally a cheaper model.
+  /// Nil keeps them in the session, as before.
+  public var smallJobsHandoff: CodingHandoffSetting?
   public init(
     id: UUID = UUID(), name: String, isLegacyWorkspace: Bool = false, sourceFolders: [String] = [],
     defaultAccountID: UUID? = nil, usageLimitPolicy: ProviderUsageLimitPolicy? = nil,
-    usageLimitFallbackAccountID: UUID? = nil, codingHandoff: CodingHandoffSetting? = nil
+    usageLimitFallbackAccountID: UUID? = nil, codingHandoff: CodingHandoffSetting? = nil,
+    smallJobsHandoff: CodingHandoffSetting? = nil
   ) {
     self.id = id
     self.name = name
@@ -28,10 +32,11 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
     self.usageLimitPolicy = usageLimitPolicy
     self.usageLimitFallbackAccountID = usageLimitFallbackAccountID
     self.codingHandoff = codingHandoff
+    self.smallJobsHandoff = smallJobsHandoff
   }
   private enum CodingKeys: String, CodingKey {
     case id, name, isLegacyWorkspace, sourceFolders, defaultAccountID, usageLimitPolicy
-    case usageLimitFallbackAccountID, codingHandoff
+    case usageLimitFallbackAccountID, codingHandoff, smallJobsHandoff
   }
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -45,6 +50,8 @@ public struct ConversationProject: Codable, Equatable, Sendable, Identifiable {
     usageLimitFallbackAccountID = try values.decodeIfPresent(
       UUID.self, forKey: .usageLimitFallbackAccountID)
     codingHandoff = try? values.decodeIfPresent(CodingHandoffSetting.self, forKey: .codingHandoff)
+    smallJobsHandoff = try? values.decodeIfPresent(
+      CodingHandoffSetting.self, forKey: .smallJobsHandoff)
   }
 }
 
