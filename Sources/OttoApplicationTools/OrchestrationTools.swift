@@ -92,7 +92,7 @@ public struct OrchestrationCreateTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "orchestration.create",
     description:
-      "Creates one bounded orchestration contract with explicit acceptance criteria. Version one routes workers and the reviewer only to Claude Code or Codex; each assignment may choose its provider, model, and internal execution strategy.",
+      "Creates one bounded orchestration contract with explicit acceptance criteria. Workers can be any installed coding agent except Kimi; the reviewer is Claude Code or Codex. Each assignment may choose its provider, model, and internal execution strategy.",
     inputSchema: .objectSchema(
       properties: [
         "objective": .stringSchema(),
@@ -103,7 +103,8 @@ public struct OrchestrationCreateTool: OttoTool {
               "title": .stringSchema(description: "Bounded worker task"),
               "expectedOutput": .stringSchema(
                 description: "Concrete result the worker must return"),
-              "provider": .stringSchema(description: "Optional Claude Code or Codex provider"),
+              "provider": .stringSchema(
+                description: "Optional worker provider: any installed coding agent except Kimi"),
               "model": .stringSchema(description: "Optional provider model identifier"),
               "executionStrategy": .stringSchema(
                 description:
