@@ -305,7 +305,9 @@ extension ApplicationServices {
   /// first note so its canonical channel knows what it was doing. The session itself is kept
   /// unless `closeOriginal` is set.
   @discardableResult
-  public func convertSessionToBot(_ request: SessionBotConversionRequest) throws -> AgentProfile {
+  public func convertSessionToBot(_ request: SessionBotConversionRequest) async throws
+    -> AgentProfile
+  {
     // Re-read the session now: its settings may have changed since the draft was made.
     let (_, definition) = try convertibleSession(request.sessionID)
     let accountID = definition.accountID.flatMap { providerAccounts.account(id: $0)?.id }
@@ -324,7 +326,9 @@ extension ApplicationServices {
         isolatedWorktree: false,
         workingDirectory: definition.workingDirectory
       ))
-    saveCarriedOverHistory(request.historySummary, profileID: profile.id)
+    // Written before the bot first launches: its launch prompt reads its notes once.
+    await saveCarriedOverHistory(
+      request.historySummary, profileID: profile.id, sessionID: request.sessionID)
     if request.closeOriginal { closeConvertedSession(request.sessionID) }
     return profile
   }
@@ -346,7 +350,7 @@ extension ApplicationServices {
     let session = try resolveControlSession(input.session)
     let draft = try await sessionBotDraft(sessionID: session.sessionID, name: input.botName)
     let closeOriginal = input.closeOriginal ?? false
-    let profile = try convertSessionToBot(
+    let profile = try await convertSessionToBot(
       SessionBotConversionRequest(draft: draft, closeOriginal: closeOriginal))
     let opened = try await controlOpenBot(profile.id.uuidString)
     return SessionConvertToBotOutput(
@@ -372,15 +376,36 @@ extension ApplicationServices {
     return (node, definition)
   }
 
-  /// The summary is a convenience: a bot that saved without it still works, so a note the vault
-  /// refuses is shortened once and otherwise skipped rather than undoing the conversion.
-  private func saveCarriedOverHistory(_ summary: String, profileID: UUID) {
+  /// Saves the summary where the bot's launch prompt reads its notes: the Project Brain when the
+  /// workspace has one (as bot.memory_add does), with the legacy notes vault kept in step. The
+  /// summary is a convenience: a bot saved without it still works, so a note the vault refuses is
+  /// shortened once and otherwise skipped rather than undoing the conversion.
+  private func saveCarriedOverHistory(_ summary: String, profileID: UUID, sessionID: UUID) async {
     let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    if (try? botNotes.add(profileID: profileID, body: trimmed)) != nil { return }
     let shorter = SessionBotDrafting.clipped(
       trimmed, to: SessionBotDrafting.historyCharacterBudget / 2)
-    _ = try? botNotes.add(profileID: profileID, body: shorter)
+    let note =
+      (try? botNotes.add(profileID: profileID, body: trimmed))
+      ?? (try? botNotes.add(profileID: profileID, body: shorter))
+    guard let brain else { return }
+    let body = note?.body ?? trimmed
+    let source = "session:\(sessionID.uuidString)"
+    let record = MemoryRecord(
+      id: "bot-memory-\((note?.id ?? UUID()).uuidString.lowercased())",
+      type: .wiki,
+      scope: .agentRole,
+      project: await brain.manifest.project,
+      title: String(body.prefix(72)),
+      body: body,
+      author: "otto-session-to-bot",
+      confidence: MemorySourcePolicy.confidence(for: [source]),
+      sourceIDs: [source],
+      tags: ["bot-memory", "session-history"],
+      factKind: .fact,
+      profileID: profileID
+    )
+    _ = try? await brain.write(record, expectedRevision: nil)
   }
 
   private func closeConvertedSession(_ sessionID: UUID) {

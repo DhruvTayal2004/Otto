@@ -1,5 +1,6 @@
 import Foundation
 import OttoCore
+import OttoMemory
 import OttoModels
 import OttoRuntime
 import OttoTools
@@ -32,7 +33,7 @@ struct SessionToBotConversionTests {
     #expect(draft.workingDirectory == folder.path)
     #expect(draft.instructions.contains("KitnaEMI (Affiliate)"))
 
-    let profile = try services.convertSessionToBot(
+    let profile = try await services.convertSessionToBot(
       SessionBotConversionRequest(
         draft: draft, closeOriginal: false))
     #expect(profile.provider == .claudeCode)
@@ -49,6 +50,13 @@ struct SessionToBotConversionTests {
     #expect(
       notes.contains { $0.hasPrefix("Carried over from the session \"KitnaEMI (Affiliate)\"") })
     #expect(store.snapshot.canvases.flatMap(\.nodes).contains { $0.id == sessionID })
+
+    // The bot's launch prompt reads its notes from the Project Brain with exactly this query.
+    let brain = try #require(services.brain)
+    let pack = try await brain.contextPack(
+      budgetTokens: 1_000, authorisedScopes: [.agentRole], authorisedProfileID: profile.id,
+      confirmedOnly: true, localFilesOnly: true)
+    #expect(pack.text.contains("Carried over from the session"))
 
     // Saved, the profile reloads with its folder; a missing folder falls back to the workspace.
     let reloaded = AgentProfileStore(workspacePath: root.path).profile(id: profile.id)
@@ -68,7 +76,7 @@ struct SessionToBotConversionTests {
     let (store, services) = makeServices(root)
     let sessionID = try makeSession(store, name: "Beck", folder: root.path)
     let draft = try await services.sessionBotDraft(sessionID: sessionID)
-    _ = try services.convertSessionToBot(
+    _ = try await services.convertSessionToBot(
       SessionBotConversionRequest(draft: draft, closeOriginal: true))
     #expect(!store.snapshot.canvases.flatMap(\.nodes).contains { $0.id == sessionID })
   }
@@ -90,8 +98,8 @@ struct SessionToBotConversionTests {
     let sessionID = try makeSession(store, name: "Planner", folder: root.path)
     var draft = try await services.sessionBotDraft(sessionID: sessionID)
     draft.name = "Taz"
-    #expect(throws: AgentProfileValidationError.duplicateName) {
-      _ = try services.convertSessionToBot(SessionBotConversionRequest(draft: draft))
+    await #expect(throws: AgentProfileValidationError.duplicateName) {
+      _ = try await services.convertSessionToBot(SessionBotConversionRequest(draft: draft))
     }
     #expect(services.agentProfiles.activeProfiles.map(\.name) == ["Taz"])
   }
@@ -206,7 +214,7 @@ struct SessionToBotConversionTests {
     let (store, services) = makeServices(root)
     let sessionID = try makeSession(store, name: "Scout", folder: root.path)
     let draft = try await services.sessionBotDraft(sessionID: sessionID)
-    let profile = try services.convertSessionToBot(SessionBotConversionRequest(draft: draft))
+    let profile = try await services.convertSessionToBot(SessionBotConversionRequest(draft: draft))
     let manifest = try services.exportBotShareManifest(profileID: profile.id)
     let encoded = String(decoding: try JSONEncoder().encode(manifest), as: UTF8.self)
     #expect(!encoded.contains(root.path))

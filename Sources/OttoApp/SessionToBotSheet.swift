@@ -215,8 +215,14 @@ struct SessionToBotSheet: View {
     guard let draft else { return }
     saving = true
     errorMessage = nil
+    Task {
+      await convert(draft)
+    }
+  }
+
+  private func convert(_ draft: SessionBotDraft) async {
     do {
-      let profile = try services.convertSessionToBot(
+      let profile = try await services.convertSessionToBot(
         SessionBotConversionRequest(
           sessionID: draft.sessionID,
           name: name,
