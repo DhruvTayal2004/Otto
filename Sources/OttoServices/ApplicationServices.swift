@@ -314,6 +314,11 @@ public final class ApplicationServices: ObservableObject {
   public let providerAccounts: ProviderAccountStore
   /// Runs stopped by an account usage limit, awaiting a choice or a scheduled reset.
   public let usageLimits = ProviderUsageLimitCenter()
+  /// Providers recently seen out of quota, rate limited or signed out. Automations route
+  /// around them and Automations shows a warning while one is unhealthy.
+  public let providerHealth = ProviderHealthCenter()
+  /// Where the automation routing settings live. Tests point this at a private suite.
+  public var routingDefaults: UserDefaults = .standard
   public let botContext: BotChannelContextStore
   public let botActivity: BotActivityStore
   public let externalEffects: ExternalEffectStore
@@ -574,11 +579,14 @@ public final class ApplicationServices: ObservableObject {
         }
         return [.idle, .done, .interrupted, .stopped, .failed].contains(snapshot.state)
       },
-      executor: { [weak self] routine, prompt in
+      launcher: { [weak self] routine, prompt, hints in
         guard let self else {
           throw ToolRegistryError.invalidInput("Otto services are unavailable")
         }
-        return try await self.executeRoutine(routine, prompt: prompt)
+        return try await self.launchRoutine(routine, prompt: prompt, hints: hints)
+      },
+      providerFailureProbe: { [weak self] routine, nodeID, failed in
+        await self?.routineProviderFailure(routine: routine, nodeID: nodeID, failed: failed)
       },
       resultProvider: { [weak self] nodeID in
         try? await self?.supervisor.snapshot(agentID: nodeID).result

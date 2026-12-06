@@ -98,6 +98,21 @@ public struct Routine: Codable, Identifiable, Sendable, Equatable {
 
   public var needsReview: Bool { reviewOnHome == true }
 
+  /// The provider name a `.spawnProvider` target stores when Otto picks the tool for each run.
+  /// Kept as a provider string rather than a new target case so older Otto versions can still
+  /// decode the file; they report the automation's provider as unknown instead of losing it.
+  public static let autoProvider = "Auto"
+
+  /// True when Otto chooses the provider and model for each run (see `AutomationRouting`).
+  public var usesAutoProvider: Bool {
+    guard case .spawnProvider(let raw) = target else { return false }
+    return Self.isAutoProvider(raw)
+  }
+
+  public static func isAutoProvider(_ raw: String) -> Bool {
+    raw.caseInsensitiveCompare(autoProvider) == .orderedSame
+  }
+
   public var triggerSummary: String {
     runAfter.map { "after the previous automation \($0.when.rawValue)" }
       ?? trigger.summary
@@ -206,6 +221,15 @@ public struct RoutineRunRecord: Codable, Identifiable, Sendable, Equatable {
   public var result: String?
   /// Set on an automatic retry: the failed run it repeats. Absent in older history.
   public var retryOfRunID: UUID?
+  /// The provider and model that did this run, when Otto started a fresh agent for it.
+  public var provider: String? = nil
+  public var model: String? = nil
+  /// Set when this run took over from an earlier attempt whose provider ran out of quota,
+  /// was rate limited or was signed out.
+  public var failoverOfRunID: UUID? = nil
+  /// One plain line on how the provider was picked or why it changed, for example
+  /// "Light task: Claude Code · haiku" or "Claude Code hit its usage limit".
+  public var routingNote: String? = nil
 
   public init(
     runID: UUID = UUID(), routineID: UUID, triggerSummary: String,

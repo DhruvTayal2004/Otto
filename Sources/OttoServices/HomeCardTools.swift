@@ -323,7 +323,8 @@ public struct HomeCardFreshTool: OttoTool {
       like "every morning" or "update it daily". task says what to fetch, in plain words (Otto \
       adds the reply format). cron is a 5-field schedule in the user's time zone, e.g. \
       "0 8 * * *" for 8am daily or "30 7 * * 1-5" for weekdays at 7:30. agent is a bot name, \
-      "Claude Code" or "Codex" (default Claude Code). Runs are read-only. Calling it again \
+      "Auto", "Claude Code" or "Codex" (default Auto: Otto picks the tool and a model sized to the \
+      job, and moves to another provider if one runs out). Runs are read-only. Calling it again \
       re-schedules the same automation.
       """,
     inputSchema: .objectSchema(
@@ -331,7 +332,7 @@ public struct HomeCardFreshTool: OttoTool {
         "card": .stringSchema(description: "Card title or id"),
         "task": .stringSchema(description: "What to look up each time"),
         "cron": .stringSchema(description: "5-field cron schedule"),
-        "agent": .stringSchema(description: "Bot name, Claude Code or Codex"),
+        "agent": .stringSchema(description: "Bot name, Auto, Claude Code or Codex"),
         "dashboard": dashboardProperty,
       ], required: ["card", "task", "cron"]),
     outputSchema: .objectSchema(), requiredScopes: [.canvasWrite], riskLevel: .consequential)
@@ -698,7 +699,11 @@ extension ApplicationServices {
   @MainActor
   func homeCardTarget(_ agent: String?) throws -> RoutineTarget {
     let name = agent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if name.isEmpty { return .spawnProvider(provider: AgentProvider.claudeCode.rawValue) }
+    // With no agent named, Otto picks the provider and a model sized to the refresh, and moves
+    // to another provider if the first runs out (see `AutomationRouter`).
+    if name.isEmpty || Routine.isAutoProvider(name) {
+      return .spawnProvider(provider: Routine.autoProvider)
+    }
     if let provider = AgentProvider.allCases.first(where: {
       $0.rawValue.caseInsensitiveCompare(name) == .orderedSame
     }) {
@@ -710,7 +715,7 @@ extension ApplicationServices {
       return .spawnProfile(profileID: bot.id)
     }
     throw ToolRegistryError.invalidInput(
-      "Unknown agent \"\(name)\". Use a bot name, Claude Code or Codex.")
+      "Unknown agent \"\(name)\". Use a bot name, Auto, Claude Code or Codex.")
   }
 
   /// An automation's answer replaces the content of the card it keeps fresh.

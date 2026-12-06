@@ -429,6 +429,14 @@ struct AutomationFlowBuilder: View {
   private func harnessGrid(_ step: Binding<AutomationFlowDraft.Step>) -> some View {
     let providers = AutomationHarnesses.all
     return LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 6)], spacing: 6) {
+      harnessChip(selected: step.wrappedValue.doer == .auto) {
+        Image(systemName: "sparkles").font(.system(size: 11))
+        Text("Auto").font(.ottoDisplay(11.5).weight(.medium)).lineLimit(1)
+      } action: {
+        step.wrappedValue.doer = .auto
+        step.wrappedValue.model = nil
+      }
+      .help("Otto picks the tool and a model sized to the task, and moves on if one runs out")
       ForEach(providers, id: \.self) { provider in
         let installed =
           availability.isEmpty
@@ -526,6 +534,12 @@ struct AutomationFlowBuilder: View {
       AgentProviderLogo(provider: provider, size: size * 0.44, color: palette.paper.opacity(0.85))
         .frame(width: size, height: size)
         .background(palette.paper.opacity(0.08), in: Circle())
+    case .auto:
+      Image(systemName: "sparkles")
+        .font(.system(size: size * 0.4))
+        .foregroundStyle(palette.paper.opacity(0.85))
+        .frame(width: size, height: size)
+        .background(palette.paper.opacity(0.08), in: Circle())
     }
   }
 
@@ -551,6 +565,7 @@ struct AutomationFlowBuilder: View {
       AutomationModels.displayName(
         step.model, provider: provider, accountID: step.accountID, catalog: catalog)
         ?? provider.rawValue
+    case .auto: "Auto · Otto picks tool and model"
     }
   }
 
@@ -572,6 +587,7 @@ struct AutomationFlowBuilder: View {
     switch doer {
     case .bot(let id): services.agentProfiles.profile(id: id)?.provider
     case .provider(let provider): provider
+    case .auto: nil
     }
   }
 
@@ -732,6 +748,7 @@ struct AutomationFlowDraft: Equatable {
       switch step.doer {
       case .bot(let id): routine.target = .spawnProfile(profileID: id)
       case .provider(let provider): routine.target = .spawnProvider(provider: provider.rawValue)
+      case .auto: routine.target = .spawnProvider(provider: Routine.autoProvider)
       }
       routine.model = step.model
       routine.advanced = true
@@ -786,6 +803,7 @@ extension AutomationFlowDraft.Step {
     task = routine.instruction
     switch routine.target {
     case .spawnProfile(let id): doer = .bot(id)
+    case .spawnProvider(let raw) where Routine.isAutoProvider(raw): doer = .auto
     case .spawnProvider(let raw):
       doer = .provider(AgentProvider.allCases.first { $0.rawValue == raw } ?? .claudeCode)
     case .existingAgent: doer = .provider(.claudeCode)

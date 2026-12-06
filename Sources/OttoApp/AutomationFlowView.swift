@@ -453,6 +453,8 @@ extension AutomationsView {
     switch routine.target {
     case .spawnProfile: return "\(agentName(routine.target)) · your bot"
     case .existingAgent: return agentName(routine.target)
+    case .spawnProvider(let raw) where Routine.isAutoProvider(raw):
+      return "Auto · Otto picks tool and model"
     case .spawnProvider(let raw):
       guard let provider = AgentProvider(rawValue: raw) else { return raw }
       return AutomationModels.displayName(
@@ -732,6 +734,12 @@ extension AutomationsView {
       case .existingAgent: agentName(routine.target)
       }
     return Menu(current) {
+      Button("Auto (Otto picks tool and model)") {
+        update(routine) {
+          $0.target = .spawnProvider(provider: Routine.autoProvider)
+          $0.model = nil
+        }
+      }
       ForEach(AutomationHarnesses.all, id: \.self) { provider in
         Button(provider.rawValue) {
           update(routine) {

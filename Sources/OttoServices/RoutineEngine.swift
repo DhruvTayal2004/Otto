@@ -13,6 +13,11 @@ public struct RoutineFirePayload: Sendable, Equatable {
   public var approvedOnHome: Bool
   /// Set only by the engine on its one automatic retry: the failed run being repeated.
   public var retryOfRunID: UUID?
+  /// Set only by the engine when a run moves to another provider: the providers this run
+  /// already failed on, the attempt it takes over from and why it moved.
+  public var excludedProviders: [String] = []
+  public var failoverOfRunID: UUID? = nil
+  public var failoverReason: String? = nil
 
   public init(
     text: String? = nil, idempotencyKey: String? = nil, chainDepth: Int = 0,
@@ -23,6 +28,42 @@ public struct RoutineFirePayload: Sendable, Equatable {
     self.chainDepth = chainDepth
     self.approvedOnHome = approvedOnHome
     self.retryOfRunID = retryOfRunID
+  }
+}
+
+/// What the launcher should avoid when starting a run's agent.
+public struct RoutineLaunchHints: Sendable, Equatable {
+  /// Providers this run already failed on (quota, rate limit, sign-in), by raw name.
+  public var excludedProviders: [String]
+  public init(excludedProviders: [String] = []) { self.excludedProviders = excludedProviders }
+}
+
+/// The agent a run started, and which provider and model it runs on when Otto chose them.
+public struct RoutineLaunch: Sendable, Equatable {
+  public var nodeID: UUID
+  public var provider: String?
+  public var model: String?
+  /// How the provider was picked, for the run history.
+  public var note: String?
+  public init(nodeID: UUID, provider: String? = nil, model: String? = nil, note: String? = nil) {
+    self.nodeID = nodeID
+    self.provider = provider
+    self.model = model
+    self.note = note
+  }
+}
+
+/// A run that ended because of its provider (out of quota, rate limited, signed out) rather
+/// than its task.
+public struct RoutineProviderFailure: Sendable, Equatable {
+  public var provider: String
+  public var reason: String
+  /// Whether the run may start again on the next provider.
+  public var failOver: Bool
+  public init(provider: String, reason: String, failOver: Bool) {
+    self.provider = provider
+    self.reason = reason
+    self.failOver = failOver
   }
 }
 
@@ -44,6 +85,13 @@ public enum RoutineFireResult: Sendable, Equatable {
 @MainActor
 public final class RoutineEngine {
   public typealias Executor = @MainActor @Sendable (Routine, String) async throws -> UUID
+  /// Starts a run's agent, avoiding the providers in the hints, and says what it started.
+  public typealias Launcher =
+    @MainActor @Sendable (Routine, String, RoutineLaunchHints) async throws -> RoutineLaunch
+  /// Checks a finished run's agent (failed or not) for a provider problem. Nil when the run
+  /// ended on its own merits.
+  public typealias ProviderFailureProbe =
+    @MainActor @Sendable (Routine, UUID, Bool) async -> RoutineProviderFailure?
   public typealias ReadyCheck = @MainActor @Sendable (Routine) async -> Bool
   public typealias ResultProvider = @MainActor @Sendable (UUID) async -> String?
   public typealias DeliveryHandler =
@@ -94,7 +142,8 @@ public final class RoutineEngine {
 
   private let store: RoutineStore
   private let eventBus: OttoEventBus
-  private let executor: Executor
+  private let launcher: Launcher
+  private let providerFailureProbe: ProviderFailureProbe
   private let readyCheck: ReadyCheck
   private let resultProvider: ResultProvider
   private let deliveryHandler: DeliveryHandler
@@ -119,11 +168,38 @@ public final class RoutineEngine {
   private var queuedLatest: [UUID: RoutineFirePayload] = [:]
   private var seenKeys: [String: Date] = [:]
 
-  public init(
+  public convenience init(
     store: RoutineStore, eventBus: OttoEventBus,
     tickSeconds: Double,
     scheduleGate: @escaping ScheduleGate = { true },
     readyCheck: @escaping ReadyCheck = { _ in true }, executor: @escaping Executor,
+    resultProvider: @escaping ResultProvider,
+    deliveryHandler: @escaping DeliveryHandler,
+    reviewHandler: @escaping ReviewHandler = { _, _, _, _, _ in },
+    failureDetailProvider: @escaping ResultProvider = { _ in nil },
+    retryDelaySeconds: Double = RoutineEngine.defaultRetryDelaySeconds,
+    retryGate: @escaping RetryGate = { _ in true },
+    permissionWaitProbe: @escaping PermissionWaitProbe = { _ in nil },
+    stallHandler: @escaping StallHandler = { _, _, _ in },
+    permissionWaitLimitSeconds: Double = RoutineEngine.defaultPermissionWaitLimitSeconds
+  ) {
+    self.init(
+      store: store, eventBus: eventBus, tickSeconds: tickSeconds, scheduleGate: scheduleGate,
+      readyCheck: readyCheck,
+      launcher: { routine, prompt, _ in RoutineLaunch(nodeID: try await executor(routine, prompt)) },
+      resultProvider: resultProvider, deliveryHandler: deliveryHandler,
+      reviewHandler: reviewHandler, failureDetailProvider: failureDetailProvider,
+      retryDelaySeconds: retryDelaySeconds, retryGate: retryGate,
+      permissionWaitProbe: permissionWaitProbe, stallHandler: stallHandler,
+      permissionWaitLimitSeconds: permissionWaitLimitSeconds)
+  }
+
+  public init(
+    store: RoutineStore, eventBus: OttoEventBus,
+    tickSeconds: Double,
+    scheduleGate: @escaping ScheduleGate = { true },
+    readyCheck: @escaping ReadyCheck = { _ in true }, launcher: @escaping Launcher,
+    providerFailureProbe: @escaping ProviderFailureProbe = { _, _, _ in nil },
     resultProvider: @escaping ResultProvider,
     deliveryHandler: @escaping DeliveryHandler,
     reviewHandler: @escaping ReviewHandler = { _, _, _, _, _ in },
@@ -145,7 +221,8 @@ public final class RoutineEngine {
     self.tickSeconds = tickSeconds
     self.scheduleGate = scheduleGate
     self.readyCheck = readyCheck
-    self.executor = executor
+    self.launcher = launcher
+    self.providerFailureProbe = providerFailureProbe
     self.resultProvider = resultProvider
     self.deliveryHandler = deliveryHandler
     self.reviewHandler = reviewHandler
@@ -255,10 +332,17 @@ public final class RoutineEngine {
       routineID: routine.id, triggerSummary: routine.triggerSummary,
       payloadDigest: payload.text.map(Self.digest), outcome: .running,
       collapsedMissedRuns: collapsedMissedRuns, retryOfRunID: payload.retryOfRunID)
+    record.failoverOfRunID = payload.failoverOfRunID
     let started = ContinuousClock.now
     do {
-      let nodeID = try await executor(advanced, prompt)
+      let launch = try await launcher(
+        advanced, prompt, RoutineLaunchHints(excludedProviders: payload.excludedProviders))
+      let nodeID = launch.nodeID
       record.agentNodeID = nodeID
+      record.provider = launch.provider
+      record.model = launch.model
+      record.routingNote = [payload.failoverReason, launch.note].compactMap { $0 }
+        .joined(separator: " → ").nilIfEmpty
       activeByRoutine[routine.id] = ActiveRun(
         record: record, started: started, chainDepth: payload.chainDepth, payload: payload,
         ignoredEnabled: ignoreEnabled)
@@ -272,6 +356,7 @@ public final class RoutineEngine {
     } catch {
       record.outcome = .failed
       record.error = error.localizedDescription
+      record.routingNote = payload.failoverReason
       record.durationMs = Self.milliseconds(since: started)
       try? store.appendRun(record)
       var failed = advanced
@@ -542,18 +627,38 @@ public final class RoutineEngine {
     }
   }
 
-  private func complete(routineID: UUID, nodeID: UUID, failed: Bool) async {
+  private func complete(routineID: UUID, nodeID: UUID, failed agentFailed: Bool) async {
     guard var active = activeByRoutine.removeValue(forKey: routineID) else { return }
     routinesByAgent[nodeID]?.remove(routineID)
     if routinesByAgent[nodeID]?.isEmpty == true { routinesByAgent[nodeID] = nil }
-    let result = await resultProvider(nodeID)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    var failed = agentFailed
+    var result = await resultProvider(nodeID)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    // A provider out of quota or signed out often still ends the run "successfully", with its
+    // limit message as the answer. That is never delivered; the run moves to the next provider
+    // when it may, and otherwise fails with the provider's reason.
+    var providerFailure: RoutineProviderFailure?
+    if let routine = store.routine(id: routineID),
+      let failure = await providerFailureProbe(routine, nodeID, agentFailed)
+    {
+      providerFailure = failure
+      failed = true
+      result = nil
+      if failure.failOver,
+        await failOver(active, routine: routine, nodeID: nodeID, failure: failure)
+      {
+        return
+      }
+    }
     active.record.outcome = failed ? .failed : (result == "[SILENT]" ? .noChange : .completed)
     active.record.durationMs = Self.milliseconds(since: active.started)
     if let result, result != "[SILENT]", !result.isEmpty {
       active.record.result = String(result.prefix(Self.maximumStoredResultCharacters))
     }
     var failureDetail: String?
-    if failed {
+    if let providerFailure {
+      failureDetail = providerFailure.reason
+      active.record.error = "\(providerFailure.provider): \(String(providerFailure.reason.prefix(300)))"
+    } else if failed {
       failureDetail = await failureDetailProvider(nodeID)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
       if let detail = failureDetail, !detail.isEmpty {
@@ -606,6 +711,53 @@ public final class RoutineEngine {
     {
       _ = try? await fire(routine, payload: queued)
     }
+  }
+
+  /// Records an attempt that its provider could not finish and starts the same run on the next
+  /// provider. Returns false when no other provider could start it, so the caller records the
+  /// failure as usual. A failed attempt that moved on does not count against the automation.
+  private func failOver(
+    _ active: ActiveRun, routine: Routine, nodeID: UUID, failure: RoutineProviderFailure
+  ) async -> Bool {
+    var attempt = active.record
+    attempt.outcome = .failed
+    attempt.error = "\(failure.provider): \(String(failure.reason.prefix(300)))"
+    attempt.durationMs = Self.milliseconds(since: active.started)
+    attempt.result = nil
+    var payload = active.payload
+    payload.excludedProviders.append(attempt.provider ?? failure.provider)
+    payload.failoverOfRunID = attempt.runID
+    payload.failoverReason = "\(failure.provider) \(Self.shortReason(failure.reason))"
+    payload.idempotencyKey = nil
+    let tried = Set(payload.excludedProviders)
+    guard tried.count <= Self.maximumFailoverAttempts else { return false }
+    attempt.routingNote = [attempt.routingNote, "moved to the next provider"].compactMap { $0 }
+      .joined(separator: " · ")
+    try? store.appendRun(attempt)
+    do {
+      if case .fired = try await fire(routine, payload: payload, ignoreEnabled: active.ignoredEnabled)
+      {
+        return true
+      }
+    } catch {
+      // `fire` recorded the failure (no provider left) and ran the on-failure steps.
+      return true
+    }
+    return false
+  }
+
+  /// A run moves between providers at most this many times, however long the preference list.
+  public nonisolated static let maximumFailoverAttempts = 6
+
+  private nonisolated static func shortReason(_ reason: String) -> String {
+    let lowered = reason.lowercased()
+    if ["sign", "log in", "logged in", "login", "auth", "api key", "token", "401"].contains(where: lowered.contains) {
+      return "is signed out"
+    }
+    if ["rate limit", "rate_limit", "too many requests"].contains(where: lowered.contains) {
+      return "is rate limited"
+    }
+    return "hit its usage limit"
   }
 
   /// Keeps the routine's health record in step with how its runs end.
@@ -769,4 +921,8 @@ public final class RoutineEngine {
     return Double(duration.seconds) * 1_000
       + Double(duration.attoseconds) / 1_000_000_000_000_000
   }
+}
+
+extension String {
+  fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }
