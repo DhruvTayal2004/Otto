@@ -44,8 +44,11 @@ public final class ProviderHealthCenter: ObservableObject {
     in text: String, provider: AgentProvider, now: Date = .now
   ) -> ProviderHealth? {
     if let signIn = ProviderSignInProblem.detect(in: text, provider: provider) {
+      // Tried again after the cooldown, so signing in elsewhere (a chat, a terminal) is enough;
+      // nobody has to come back and clear the warning.
       return ProviderHealth(
-        provider: provider, problem: .signedOut, message: signIn.message, since: now)
+        provider: provider, problem: .signedOut, message: signIn.message, since: now,
+        until: now.addingTimeInterval(quotaCooldown))
     }
     guard let limit = ProviderUsageLimit.detect(in: text, provider: provider, now: now) else {
       return nil

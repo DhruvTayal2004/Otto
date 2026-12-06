@@ -105,8 +105,7 @@ public struct ProviderHealth: Codable, Sendable, Equatable {
   /// The provider's own wording, trimmed.
   public var message: String
   public var since: Date
-  /// When Otto tries it again first. Nil for sign-in problems, which clear on the next run that
-  /// works there.
+  /// When Otto tries it again first. Nil keeps it last until a run there works.
   public var until: Date?
 
   public init(
@@ -125,9 +124,10 @@ public struct ProviderHealth: Codable, Sendable, Equatable {
   /// "Claude Code is out of quota until 3:05 PM", for warnings.
   public var summary: String {
     let base = "\(provider.rawValue) is \(problem.label)"
-    guard let until else {
-      return problem == .signedOut ? base + ". Sign in again to use it." : base
-    }
-    return base + " until \(until.formatted(date: .omitted, time: .shortened))"
+    guard let until else { return base }
+    let time = until.formatted(date: .omitted, time: .shortened)
+    return problem == .signedOut
+      ? base + ". Sign in again; Otto retries it after \(time)."
+      : base + " until \(time)"
   }
 }

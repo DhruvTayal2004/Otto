@@ -279,7 +279,8 @@ extension ApplicationServices {
           } else {
             await bindAutomationRun(routineID: routine.id, nodeID: nodeID)
           }
-          let skipped = failures.isEmpty ? nil : "Couldn’t start " + failures.joined(separator: "; ")
+          let skipped =
+            failures.isEmpty ? nil : "Couldn’t start " + failures.joined(separator: "; ")
           return RoutineLaunch(
             nodeID: nodeID, provider: choice.provider.rawValue, model: choice.model,
             note: [skipped, choice.note].compactMap { $0 }.joined(separator: " → "))
@@ -353,7 +354,7 @@ extension ApplicationServices {
     routine: Routine, nodeID: UUID, failed: Bool
   ) async -> RoutineProviderFailure? {
     guard let snapshot = try? await supervisor.snapshot(agentID: nodeID) else { return nil }
-    guard let evidence = Self.usageLimitEvidence(snapshot),
+    guard let evidence = Self.providerProblemEvidence(snapshot),
       let health = providerHealth.recordProblem(in: evidence, provider: snapshot.provider)
     else {
       if !failed { providerHealth.clear(snapshot.provider) }
@@ -367,6 +368,22 @@ extension ApplicationServices {
     }
     return RoutineProviderFailure(
       provider: snapshot.provider.rawValue, reason: health.message, failOver: failOver)
+  }
+
+  /// What a finished run says about its provider. A failed run's raw stream is not used: its
+  /// JSON events and tool results ("401 Unauthorized" from a web page, say) would read as the
+  /// provider's own trouble. Completed runs count only when their whole result is short.
+  nonisolated static func providerProblemEvidence(_ snapshot: AgentRuntimeSnapshot) -> String? {
+    switch snapshot.state {
+    case .failed:
+      let text = [snapshot.result, snapshot.attentionReason, routineFailureDetail(snapshot)]
+        .compactMap { $0 }.joined(separator: "\n")
+      return text.isEmpty ? nil : text
+    case .done:
+      return usageLimitEvidence(snapshot)
+    default:
+      return nil
+    }
   }
 
   // MARK: Automation runs

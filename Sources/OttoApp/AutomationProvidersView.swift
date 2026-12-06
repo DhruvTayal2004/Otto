@@ -14,7 +14,7 @@ struct AutomationProviderHealthBanner: View {
       VStack(alignment: .leading, spacing: 6) {
         ForEach(problems, id: \.provider) { problem in
           HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: problem.problem == .signedOut ? "person.crop.circle.badge.exclamationmark" : "gauge.with.dots.needle.100percent")
+            Image(systemName: Self.symbol(for: problem.problem))
               .foregroundStyle(palette.amber)
             VStack(alignment: .leading, spacing: 2) {
               Text(problem.summary).font(.ottoDisplay(12.5).weight(.medium))
@@ -31,6 +31,11 @@ struct AutomationProviderHealthBanner: View {
       .background(palette.amber.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
       .accessibilityIdentifier("automations.providerHealth")
     }
+  }
+
+  static func symbol(for problem: ProviderHealthProblem) -> String {
+    problem == .signedOut
+      ? "person.crop.circle.badge.exclamationmark" : "gauge.with.dots.needle.100percent"
   }
 }
 
@@ -78,7 +83,9 @@ struct AutomationProvidersSheet: View {
       }
       Divider()
       HStack {
-        Button("Reset order") { settings.providerOrder = AutomationRoutingSettings.defaultProviderOrder }
+        Button("Reset order") {
+          settings.providerOrder = AutomationRoutingSettings.defaultProviderOrder
+        }
         Spacer()
         Button("Cancel", role: .cancel) { onClose() }.keyboardShortcut(.cancelAction)
         Button("Save") {
@@ -113,12 +120,20 @@ struct AutomationProvidersSheet: View {
           .font(.ottoDisplay(10.5)).foregroundStyle(palette.muted)
       }
       Spacer()
-      Button { move(index, by: -1) } label: { Image(systemName: "chevron.up") }
-        .disabled(index == 0)
-        .accessibilityLabel("Move \(provider.rawValue) up")
-      Button { move(index, by: 1) } label: { Image(systemName: "chevron.down") }
-        .disabled(index == settings.providerOrder.count - 1)
-        .accessibilityLabel("Move \(provider.rawValue) down")
+      Button {
+        move(index, by: -1)
+      } label: {
+        Image(systemName: "chevron.up")
+      }
+      .disabled(index == 0)
+      .accessibilityLabel("Move \(provider.rawValue) up")
+      Button {
+        move(index, by: 1)
+      } label: {
+        Image(systemName: "chevron.down")
+      }
+      .disabled(index == settings.providerOrder.count - 1)
+      .accessibilityLabel("Move \(provider.rawValue) down")
     }
     .buttonStyle(.borderless)
     .padding(.horizontal, 10).padding(.vertical, 6)

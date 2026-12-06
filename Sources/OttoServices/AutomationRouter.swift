@@ -130,10 +130,13 @@ public enum AutomationRouter {
 
     let tier = tier(for: routine)
     return providers.map { provider in
-      if provider == pinned, let model = routine.model, !model.isEmpty {
+      // The provider the person pinned runs exactly as they set it up: their model, or the
+      // provider's default. Otto sizes the model only where it chose the provider itself.
+      if provider == pinned {
+        let model = routine.model.flatMap { $0.isEmpty ? nil : $0 }
         return AutomationLaunchChoice(
           provider: provider, model: model, effort: nil, tier: tier,
-          note: "\(provider.rawValue) · \(model)")
+          note: "\(provider.rawValue) · \(model ?? "default model")")
       }
       let chosen =
         settings.smartModels ? Self.model(for: provider, tier: tier) : (model: nil, effort: nil)

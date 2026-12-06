@@ -186,7 +186,9 @@ public final class RoutineEngine {
     self.init(
       store: store, eventBus: eventBus, tickSeconds: tickSeconds, scheduleGate: scheduleGate,
       readyCheck: readyCheck,
-      launcher: { routine, prompt, _ in RoutineLaunch(nodeID: try await executor(routine, prompt)) },
+      launcher: { routine, prompt, _ in
+        RoutineLaunch(nodeID: try await executor(routine, prompt))
+      },
       resultProvider: resultProvider, deliveryHandler: deliveryHandler,
       reviewHandler: reviewHandler, failureDetailProvider: failureDetailProvider,
       retryDelaySeconds: retryDelaySeconds, retryGate: retryGate,
@@ -341,8 +343,8 @@ public final class RoutineEngine {
       record.agentNodeID = nodeID
       record.provider = launch.provider
       record.model = launch.model
-      record.routingNote = [payload.failoverReason, launch.note].compactMap { $0 }
-        .joined(separator: " → ").nilIfEmpty
+      let routing = [payload.failoverReason, launch.note].compactMap { $0 }
+      record.routingNote = routing.isEmpty ? nil : routing.joined(separator: " → ")
       activeByRoutine[routine.id] = ActiveRun(
         record: record, started: started, chainDepth: payload.chainDepth, payload: payload,
         ignoredEnabled: ignoreEnabled)
@@ -657,7 +659,8 @@ public final class RoutineEngine {
     var failureDetail: String?
     if let providerFailure {
       failureDetail = providerFailure.reason
-      active.record.error = "\(providerFailure.provider): \(String(providerFailure.reason.prefix(300)))"
+      active.record.error =
+        "\(providerFailure.provider): \(String(providerFailure.reason.prefix(300)))"
     } else if failed {
       failureDetail = await failureDetailProvider(nodeID)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -735,8 +738,9 @@ public final class RoutineEngine {
       .joined(separator: " · ")
     try? store.appendRun(attempt)
     do {
-      if case .fired = try await fire(routine, payload: payload, ignoreEnabled: active.ignoredEnabled)
-      {
+      let restarted = try await fire(
+        routine, payload: payload, ignoreEnabled: active.ignoredEnabled)
+      if case .fired = restarted {
         return true
       }
     } catch {
@@ -751,7 +755,8 @@ public final class RoutineEngine {
 
   private nonisolated static func shortReason(_ reason: String) -> String {
     let lowered = reason.lowercased()
-    if ["sign", "log in", "logged in", "login", "auth", "api key", "token", "401"].contains(where: lowered.contains) {
+    let signInWords = ["sign", "log in", "logged in", "login", "auth", "api key", "token", "401"]
+    if signInWords.contains(where: lowered.contains) {
       return "is signed out"
     }
     if ["rate limit", "rate_limit", "too many requests"].contains(where: lowered.contains) {
@@ -921,8 +926,4 @@ public final class RoutineEngine {
     return Double(duration.seconds) * 1_000
       + Double(duration.attoseconds) / 1_000_000_000_000_000
   }
-}
-
-extension String {
-  fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }

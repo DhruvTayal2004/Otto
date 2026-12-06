@@ -125,6 +125,12 @@ struct AutomationProviderRoutingTests {
       for: pinned, settings: settings, installed: installed, health: [:])
     #expect(plan.map(\.provider) == [.codex, .claudeCode])
     #expect(plan[0].model == "gpt-5.6-sol")
+    // Without a pinned model it keeps the provider's default, exactly as before Auto existed.
+    var unset = pinned
+    unset.model = nil
+    let first = AutomationRouter.plan(
+      for: unset, settings: settings, installed: installed, health: [:])[0]
+    #expect(first.provider == .codex && first.model == nil && first.effort == nil)
     // The pinned model belongs to Codex; Claude Code gets its own choice for a heavy task.
     #expect(plan[1].model == "opus")
 
@@ -215,8 +221,8 @@ struct AutomationProviderRoutingTests {
       ProviderHealthCenter.problem(
         in: "Invalid API key · Please run /login", provider: .claudeCode, now: now))
     #expect(signedOut.problem == .signedOut)
-    #expect(signedOut.until == nil)
-    #expect(signedOut.isActive(at: now.addingTimeInterval(86_400)))
+    #expect(signedOut.until == now.addingTimeInterval(ProviderHealthCenter.quotaCooldown))
+    #expect(!signedOut.isActive(at: now.addingTimeInterval(86_400)))
 
     #expect(
       ProviderHealthCenter.problem(in: "The file was not found", provider: .codex) == nil)
@@ -400,5 +406,22 @@ struct AutomationFailoverEngineTests {
     let run = try #require(harness.runs(routine).last)
     #expect(run.outcome == .failed)
     #expect(run.error == "Claude Code: You've hit your usage limit")
+  }
+}
+
+/// Only the agent's own words decide that its provider is out or signed out.
+struct ProviderProblemEvidenceTests {
+  @Test func failedRunsIgnoreRawStreamLines() {
+    var snapshot = AgentRuntimeSnapshot(
+      id: UUID(), provider: .claudeCode, executionMode: .oneShotProvider, state: .failed,
+      confidence: 1,
+      output: #"{"type":"tool_result","content":"HTTP 401 Unauthorized: token expired"}"# + "\n")
+    let evidence = ApplicationServices.providerProblemEvidence(snapshot) ?? ""
+    #expect(ProviderHealthCenter.problem(in: evidence, provider: .claudeCode) == nil)
+
+    snapshot.result = "Invalid API key · Please run /login"
+    let signedOut = ApplicationServices.providerProblemEvidence(snapshot) ?? ""
+    #expect(
+      ProviderHealthCenter.problem(in: signedOut, provider: .claudeCode)?.problem == .signedOut)
   }
 }
