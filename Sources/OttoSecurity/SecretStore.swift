@@ -178,15 +178,52 @@ public actor DevelopmentFileSecretStore: SecretStore {
   private let service: String
   private let fileURL: URL
   private let legacyKeychain: KeychainSecretStore
+  /// False for test runs and private files: those never read, import or delete keychain items.
+  private let usesKeychain: Bool
 
-  public init(service: String = OttoSecretService.credentials) {
+  /// Environment variable that points every development store in a process at another file, so
+  /// tests and the helper processes they launch never touch the person's real secrets file.
+  public static let fileEnvironmentKey = "OTTO_DEV_SECRETS_FILE"
+
+  /// `fileURL` (or `OTTO_DEV_SECRETS_FILE`) replaces the default
+  /// `~/Library/Application Support/Otto/dev-secrets.json`. Inside a test runner the default is a
+  /// per-process temporary file, so a test that builds services with default arguments can never
+  /// read, change or delete the person's real secrets or keychain items.
+  public init(
+    service: String = OttoSecretService.credentials, fileURL: URL? = nil,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    processName: String = ProcessInfo.processInfo.processName
+  ) {
     self.service = service
     self.legacyKeychain = KeychainSecretStore(service: service)
-    let support =
-      FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-      ?? FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support")
-    self.fileURL = support.appendingPathComponent("Otto/dev-secrets.json")
+    let override = environment[Self.fileEnvironmentKey].flatMap { $0.isEmpty ? nil : $0 }
+    let isTest = Self.isTestRunner(environment: environment, processName: processName)
+    usesKeychain = fileURL == nil && override == nil && !isTest
+    if let fileURL {
+      self.fileURL = fileURL
+    } else if let override {
+      self.fileURL = URL(fileURLWithPath: override)
+    } else if isTest {
+      self.fileURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("otto-test-dev-secrets-\(getpid()).json")
+    } else {
+      let support =
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support")
+      self.fileURL = support.appendingPathComponent("Otto/dev-secrets.json")
+    }
+  }
+
+  /// The file this store reads and writes.
+  nonisolated var file: URL { fileURL }
+
+  /// Whether this process is a test runner (XCTest or swift-testing under SwiftPM or Xcode).
+  static func isTestRunner(environment: [String: String], processName: String) -> Bool {
+    environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil
+      || environment["XCTestSessionIdentifier"] != nil
+      || ["xctest", "swiftpm-testing-helper"].contains(processName)
+      || processName.hasSuffix("PackageTests")
   }
 
   public func set(_ value: String, for key: String) async throws {
@@ -208,12 +245,12 @@ public actor DevelopmentFileSecretStore: SecretStore {
     contents.secrets[service]?[key] = nil
     markImportAttempted(&contents, key: key)
     try save(contents)
-    try? await legacyKeychain.delete(key)
+    if usesKeychain { try? await legacyKeychain.delete(key) }
   }
 
   private func importFromKeychain(key: String, contents: inout Contents) async throws -> String? {
     markImportAttempted(&contents, key: key)
-    let migrated = try? await legacyKeychain.value(for: key)
+    let migrated = usesKeychain ? try? await legacyKeychain.value(for: key) : nil
     if let migrated {
       contents.secrets[service, default: [:]][key] = migrated
     }

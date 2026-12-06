@@ -56,6 +56,7 @@ struct AutomationsView: View {
   /// The advanced canvas builder, while it is open.
   @State var builder: AutomationFlowDraft?
   @State private var choosingMode = false
+  @State private var editingProviders = false
 
   enum EditorTarget: Identifiable {
     case new(template: AutomationTemplate?)
@@ -129,6 +130,9 @@ struct AutomationsView: View {
         openFlow(root)
       }
     }
+    .sheet(isPresented: $editingProviders) {
+      AutomationProvidersSheet(services: services) { editingProviders = false }
+    }
     .sheet(isPresented: $choosingMode) {
       AutomationModeChooser { mode in
         choosingMode = false
@@ -171,6 +175,7 @@ struct AutomationsView: View {
   private var listLayout: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
+        AutomationProviderHealthBanner(health: services.providerHealth)
         if sorted.isEmpty {
           emptyState
         } else {
@@ -206,6 +211,16 @@ struct AutomationsView: View {
           .font(.ottoDisplay(13)).foregroundStyle(palette.muted)
       }
       Spacer()
+      Button {
+        editingProviders = true
+      } label: {
+        Label("Providers", systemImage: "arrow.triangle.branch")
+          .font(.ottoDisplay(13).weight(.medium))
+          .padding(.horizontal, 12).padding(.vertical, 8)
+      }
+      .buttonStyle(.plain)
+      .help("Which tools automations set to Auto use, in order, and failover when one runs out")
+      .accessibilityIdentifier("automations.providers")
       Button {
         choosingMode = true
       } label: {
@@ -442,7 +457,9 @@ struct AutomationsView: View {
           if let lastRun {
             Text(
               "Last run \(lastRun.firedAt.formatted(.relative(presentation: .named))) · \(Self.outcomeLabel(lastRun.outcome))"
+                + (Self.ranOnLabel(lastRun).map { " · \($0)" } ?? "")
             )
+            .help(lastRun.routingNote ?? "")
           } else {
             Text("Hasn’t run yet")
           }
@@ -454,6 +471,10 @@ struct AutomationsView: View {
           }
         }
         .font(.ottoDisplay(11)).foregroundStyle(palette.muted.opacity(0.9))
+        if let lastRun, lastRun.failoverOfRunID != nil, let note = lastRun.routingNote {
+          Label(note, systemImage: "arrow.triangle.branch")
+            .font(.ottoDisplay(11)).foregroundStyle(palette.amber).lineLimit(2)
+        }
         if let reason = health.reason, health.status != .healthy {
           Text(reason).font(.ottoDisplay(11))
             .foregroundStyle(health.status == .paused ? palette.muted : healthTint(health.status))
@@ -531,6 +552,12 @@ struct AutomationsView: View {
       } else {
         providerBadge(nil, size: size)
       }
+    case .spawnProvider(let raw) where Routine.isAutoProvider(raw):
+      Image(systemName: "sparkles")
+        .font(.system(size: size * 0.4))
+        .foregroundStyle(palette.paper.opacity(0.85))
+        .frame(width: size, height: size)
+        .background(palette.paper.opacity(0.08), in: Circle())
     case .spawnProvider(let raw):
       providerBadge(AgentProvider.allCases.first { $0.rawValue == raw }, size: size)
     case .existingAgent:
@@ -602,7 +629,7 @@ struct AutomationsView: View {
   func agentName(_ target: RoutineTarget) -> String {
     switch target {
     case .spawnProfile(let id): services.agentProfiles.profile(id: id)?.name ?? "A bot"
-    case .spawnProvider(let raw): raw
+    case .spawnProvider(let raw): Routine.isAutoProvider(raw) ? "Auto (Otto picks)" : raw
     case .existingAgent(let id):
       store.snapshot.canvases.flatMap(\.nodes).first { $0.id == id }?.displayName ?? "An agent"
     }
@@ -611,6 +638,12 @@ struct AutomationsView: View {
   func accountName(_ routine: Routine) -> String? {
     guard let id = routine.accountID else { return nil }
     return services.providerAccounts.accounts.first { $0.id == id }?.name
+  }
+
+  /// "on Codex · gpt-5.4-mini" for runs Otto started a fresh agent for.
+  nonisolated static func ranOnLabel(_ run: RoutineRunRecord) -> String? {
+    guard let provider = run.provider else { return nil }
+    return "on \(provider)" + (run.model.map { " · \($0)" } ?? "")
   }
 
   nonisolated static func firstLine(of text: String) -> String {
@@ -776,6 +809,8 @@ struct AutomationEditor: View {
   enum Doer: Hashable {
     case bot(UUID)
     case provider(AgentProvider)
+    /// Otto picks the provider and model for each run from the global provider order.
+    case auto
   }
   enum Destination: String, CaseIterable, Identifiable {
     case brief, card, botChat, none
@@ -869,6 +904,18 @@ struct AutomationEditor: View {
                   }
                 }
               }
+              doerOption(.auto) {
+                Image(systemName: "sparkles")
+                  .font(.system(size: 12))
+                  .frame(width: 26, height: 26)
+                  .background(palette.paper.opacity(0.08), in: Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                  Text("Auto").font(.ottoDisplay(13).weight(.medium))
+                  Text("Otto picks tool and model")
+                    .font(.ottoDisplay(10.5)).foregroundStyle(palette.muted)
+                }
+              }
+              .accessibilityIdentifier("automations.editor.auto")
               ForEach(AutomationHarnesses.all, id: \.self) { provider in
                 doerOption(.provider(provider)) {
                   AgentProviderLogo(provider: provider, size: 14, color: palette.paper)
@@ -880,6 +927,17 @@ struct AutomationEditor: View {
                   }
                 }
               }
+            }
+          }
+          if doer == .auto {
+            step("3", "Which model?") {
+              Text(
+                "Otto judges the task: light ones such as card refreshes and summaries get a "
+                  + "cheaper model, coding, research and browser work a stronger one. If a "
+                  + "provider runs out of quota or is signed out, the run moves to the next one "
+                  + "in Automations › Providers."
+              )
+              .font(.ottoDisplay(11.5)).foregroundStyle(palette.muted)
             }
           }
           if case .provider(let provider) = doer {
@@ -1010,7 +1068,8 @@ struct AutomationEditor: View {
     }
     .onChange(of: doer) { _, newValue in
       if loadedDoer != newValue { model = nil }
-      if case .provider = newValue, destination == .botChat { destination = .brief }
+      // Only a bot has a chat to post into.
+      if case .bot = newValue {} else if destination == .botChat { destination = .brief }
     }
     // The review card already shows the result, so it needn't land in the brief as well.
     .onChange(of: reviewOnHome) { _, on in
@@ -1129,6 +1188,7 @@ struct AutomationEditor: View {
       destination = .none
       switch parent.target {
       case .spawnProfile(let id): doer = .bot(id)
+      case .spawnProvider(let raw) where Routine.isAutoProvider(raw): doer = .auto
       case .spawnProvider(let raw):
         doer = .provider(AgentProvider.allCases.first { $0.rawValue == raw } ?? .claudeCode)
       case .existingAgent: if let first = bots.first { doer = .bot(first.profile.id) }
@@ -1147,6 +1207,7 @@ struct AutomationEditor: View {
       afterApproval = routine.afterApproval ?? ""
       switch routine.target {
       case .spawnProfile(let id): doer = .bot(id)
+      case .spawnProvider(let raw) where Routine.isAutoProvider(raw): doer = .auto
       case .spawnProvider(let raw):
         doer = .provider(AgentProvider.allCases.first { $0.rawValue == raw } ?? .claudeCode)
       case .existingAgent: break
@@ -1176,6 +1237,7 @@ struct AutomationEditor: View {
       switch doer {
       case .bot(let id): .spawnProfile(profileID: id)
       case .provider(let provider): .spawnProvider(provider: provider.rawValue)
+      case .auto: .spawnProvider(provider: Routine.autoProvider)
       }
     var linkedCardID = cardID.flatMap { services.homeCards.card(id: $0)?.id }
     if destination == .card, linkedCardID == nil {

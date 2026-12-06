@@ -54,8 +54,17 @@ extension ApplicationServices {
   /// the conversation on in another installed provider.
   func handleUsageLimit(_ snapshot: AgentRuntimeSnapshot) async {
     guard let text = Self.usageLimitEvidence(snapshot),
-      let limit = ProviderUsageLimit.detect(in: text, provider: snapshot.provider),
-      usageLimits.markHandled(runID: snapshot.runID ?? snapshot.id),
+      let limit = ProviderUsageLimit.detect(in: text, provider: snapshot.provider)
+    else { return }
+    providerHealth.recordProblem(in: text, provider: snapshot.provider)
+    // A fresh-agent automation's run is moved to the next provider by the routine engine;
+    // parking a notice on its card as well would ask about a run that has already moved on.
+    if let routineID = routineEngine.routineID(forAgent: snapshot.id),
+      case .spawnProvider = routines.routine(id: routineID)?.target
+    {
+      return
+    }
+    guard usageLimits.markHandled(runID: snapshot.runID ?? snapshot.id),
       store.snapshot.canvases.lazy.flatMap(\.nodes).contains(where: { $0.id == snapshot.id })
     else { return }
     let nodeID = snapshot.id

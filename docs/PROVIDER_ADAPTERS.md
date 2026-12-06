@@ -260,3 +260,28 @@ API endpoint exposed by Otto.
 Scoped control values are injected only through the child environment: `OTTO_CONTROL_SOCKET`, `OTTO_CONTROL_TOKEN`, `OTTO_NODE_ID`, `OTTO_WORKSPACE_ID`, and `OTTO_MCP`. Tokens must never be included in provider arguments or diagnostic logs.
 
 The supervisor holds an `AgentControlPlane` (installed by the app once its control socket is listening) and injects these values into every provider and terminal spawn. The agent token is scoped to every capability except globally destructive actions. When the otto-mcp bridge executable is available, adapters additionally register it with the provider CLI — Claude Code via `--mcp-config` plus an `--append-system-prompt` note that teaches the agent to open websites as canvas browser nodes and to ask clarifying questions as plain text, Codex via `--config mcp_servers.muse.command=…`. The bridge process inherits the child environment and authenticates back over the control socket with the scoped token.
+
+## Automations on "Auto"
+
+A fresh-agent automation can name the provider `Auto` instead of a fixed tool
+(`RoutineTarget.spawnProvider(provider: "Auto")`; the string keeps older Otto versions able to
+decode the file). For each run Otto:
+
+1. Judges the task (`AutomationRouter.tier`): light (card refreshes, briefs, summaries, short
+   checks), standard, or heavy (coding, research, browser or shell work, long instructions).
+   Keyword based and conservative, like the permission preflight; no model call is spent on it.
+2. Picks providers from the global order in Automations › Providers
+   (`AutomationRoutingSettings`, stored in user defaults), keeping only installed ones and moving
+   providers that are out of quota, rate limited or signed out (`ProviderHealthCenter`) to the end.
+3. Picks a model for the tier where the alias works on every account: Claude Code `haiku` /
+   `sonnet` / `opus`, Codex `gpt-5.4-mini` for light tasks and its default with more effort for
+   heavier ones. Other providers keep their own default. "Pick the model for each task" turns
+   this off.
+
+If a provider cannot start, the next one is tried at once. If a run ends because its provider
+ran out of quota, hit a rate limit or lost its sign-in (`ProviderUsageLimit`,
+`ProviderSignInProblem`), the routine engine records that attempt with the reason and starts the
+same run on the next provider, at most once per provider. Run records carry `provider`, `model`,
+`failoverOfRunID` and `routingNote`. Automations pinned to one provider fail over the same way
+unless "Also move automations pinned to one provider" is off. Bots and existing agents keep the
+provider their profile names.

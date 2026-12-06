@@ -232,6 +232,14 @@ extension ApplicationServices {
   }
 
   func executeRoutine(_ routine: Routine, prompt: String) async throws -> UUID {
+    try await launchRoutine(routine, prompt: prompt, hints: RoutineLaunchHints()).nodeID
+  }
+
+  /// Starts a run's agent. A fresh-agent automation goes to the first provider the routing plan
+  /// offers that starts; see `AutomationRouter`. Bots and existing agents keep their own.
+  func launchRoutine(
+    _ routine: Routine, prompt: String, hints: RoutineLaunchHints
+  ) async throws -> RoutineLaunch {
     let context = ToolContext(
       actorID: "routine-\(routine.id.uuidString)",
       scopes: [.agentControl, .canvasWrite],
@@ -249,23 +257,40 @@ extension ApplicationServices {
         name: "agent.send_prompt",
         input: try JSONValue.encode(AgentPromptInput(agentID: nodeID, prompt: prompt)),
         context: context)
-      return nodeID
+      return RoutineLaunch(nodeID: nodeID)
     case .spawnProvider(let rawProvider):
       automationSpawnsInFlight += 1
       defer { automationSpawnsInFlight -= 1 }
-      guard
-        let provider = AgentProvider.allCases.first(where: {
-          $0.rawValue.caseInsensitiveCompare(rawProvider) == .orderedSame
-        })
-      else { throw ToolRegistryError.invalidInput("Unknown routine provider: \(rawProvider)") }
-      let nodeID = try await spawnRoutineAgent(
-        routine: routine, provider: provider, prompt: prompt, profile: nil, context: context)
-      if case .homeCard(let cardID) = routine.delivery {
-        await bindCardRun(cardID: cardID, nodeID: nodeID)
-      } else {
-        await bindAutomationRun(routineID: routine.id, nodeID: nodeID)
+      let choices = await automationLaunchPlan(for: routine, hints: hints)
+      guard !choices.isEmpty else {
+        if hints.excludedProviders.isEmpty, !Routine.isAutoProvider(rawProvider) {
+          throw ToolRegistryError.invalidInput("Unknown routine provider: \(rawProvider)")
+        }
+        throw ToolRegistryError.invalidInput(Self.noProviderLeftMessage(hints: hints))
       }
-      return nodeID
+      var failures: [String] = []
+      for choice in choices {
+        do {
+          let nodeID = try await spawnRoutineAgent(
+            routine: routine, provider: choice.provider, prompt: prompt, profile: nil,
+            context: context, model: choice.model, effort: choice.effort)
+          if case .homeCard(let cardID) = routine.delivery {
+            await bindCardRun(cardID: cardID, nodeID: nodeID)
+          } else {
+            await bindAutomationRun(routineID: routine.id, nodeID: nodeID)
+          }
+          let skipped =
+            failures.isEmpty ? nil : "Couldn’t start " + failures.joined(separator: "; ")
+          return RoutineLaunch(
+            nodeID: nodeID, provider: choice.provider.rawValue, model: choice.model,
+            note: [skipped, choice.note].compactMap { $0 }.joined(separator: " → "))
+        } catch {
+          // A provider that cannot even start (missing, broken install) is skipped, not fatal.
+          failures.append("\(choice.provider.rawValue): \(error.localizedDescription)")
+        }
+      }
+      throw ToolRegistryError.invalidInput(
+        "No provider could start this automation. " + failures.joined(separator: "; "))
     case .spawnProfile(let profileID):
       if let channel = botChannels.canonicalChannel(for: profileID),
         let nodeID = channel.nodeID,
@@ -278,7 +303,7 @@ extension ApplicationServices {
           name: "agent.send_prompt",
           input: try JSONValue.encode(AgentPromptInput(agentID: nodeID, prompt: prompt)),
           context: context)
-        return nodeID
+        return RoutineLaunch(nodeID: nodeID)
       }
       guard let profile = agentProfiles.profile(id: profileID) else {
         throw ToolRegistryError.invalidInput("Routine agent profile not found")
@@ -289,7 +314,75 @@ extension ApplicationServices {
         routine: routine, provider: profile.provider, prompt: prompt, profile: profile,
         context: context)
       _ = try? botChannels.bindNode(profileID: profileID, nodeID: nodeID)
-      return nodeID
+      return RoutineLaunch(nodeID: nodeID)
+    }
+  }
+
+  // MARK: Provider routing and failover
+
+  /// The global provider preference order and model routing switches.
+  public var automationRouting: AutomationRoutingSettings {
+    get { AutomationRoutingSettings.load(from: routingDefaults) }
+    set {
+      newValue.save(to: routingDefaults)
+      objectWillChange.send()
+    }
+  }
+
+  /// The providers to try for one run, best first.
+  func automationLaunchPlan(
+    for routine: Routine, hints: RoutineLaunchHints
+  ) async -> [AutomationLaunchChoice] {
+    let installed = Set(
+      ((try? await providerAvailability()) ?? []).filter(\.installed).map(\.provider))
+    let excluded = Set(hints.excludedProviders.compactMap(AgentProvider.init(rawValue:)))
+    return AutomationRouter.plan(
+      for: routine, settings: automationRouting, installed: installed,
+      health: providerHealth.problems, excluding: excluded)
+  }
+
+  nonisolated static func noProviderLeftMessage(hints: RoutineLaunchHints) -> String {
+    let tried = hints.excludedProviders.joined(separator: ", ")
+    return "No other provider could take this run after \(tried). Install or sign in to another "
+      + "tool, or change the order in Automations › Providers."
+  }
+
+  /// Called when a run's agent finishes. A provider problem (quota, rate limit, sign-in) is
+  /// recorded against the provider and, for fresh-agent automations that may move, reported so
+  /// the engine starts the run again elsewhere. A clean finish clears the provider's warning.
+  func routineProviderFailure(
+    routine: Routine, nodeID: UUID, failed: Bool
+  ) async -> RoutineProviderFailure? {
+    guard let snapshot = try? await supervisor.snapshot(agentID: nodeID) else { return nil }
+    guard let evidence = Self.providerProblemEvidence(snapshot),
+      let health = providerHealth.recordProblem(in: evidence, provider: snapshot.provider)
+    else {
+      if !failed { providerHealth.clear(snapshot.provider) }
+      return nil
+    }
+    let failOver: Bool
+    if case .spawnProvider = routine.target {
+      failOver = routine.usesAutoProvider || automationRouting.failoverFixedProviders
+    } else {
+      failOver = false
+    }
+    return RoutineProviderFailure(
+      provider: snapshot.provider.rawValue, reason: health.message, failOver: failOver)
+  }
+
+  /// What a finished run says about its provider. A failed run's raw stream is not used: its
+  /// JSON events and tool results ("401 Unauthorized" from a web page, say) would read as the
+  /// provider's own trouble. Completed runs count only when their whole result is short.
+  nonisolated static func providerProblemEvidence(_ snapshot: AgentRuntimeSnapshot) -> String? {
+    switch snapshot.state {
+    case .failed:
+      let text = [snapshot.result, snapshot.attentionReason, routineFailureDetail(snapshot)]
+        .compactMap { $0 }.joined(separator: "\n")
+      return text.isEmpty ? nil : text
+    case .done:
+      return usageLimitEvidence(snapshot)
+    default:
+      return nil
     }
   }
 
@@ -436,7 +529,9 @@ extension ApplicationServices {
     provider: AgentProvider,
     prompt: String,
     profile: AgentProfile?,
-    context: ToolContext
+    context: ToolContext,
+    model: String? = nil,
+    effort: String? = nil
   ) async throws -> UUID {
     let canvas = store.activeCanvas
     let offset = Double(canvas.nodes.count * 18)
@@ -453,8 +548,8 @@ extension ApplicationServices {
           workingDirectory: workspacePath,
           x: canvas.viewport.centerX - 170 + offset,
           y: canvas.viewport.centerY - 100 + offset,
-          model: routine.model ?? profile?.model,
-          effort: profile?.effort,
+          model: profile == nil ? model : (routine.model ?? profile?.model),
+          effort: profile == nil ? effort : profile?.effort,
           executionStrategy: profile?.executionStrategy ?? .direct,
           permissionMode: mode,
           isolatedWorktree: profile?.isolatedWorktree ?? false,
