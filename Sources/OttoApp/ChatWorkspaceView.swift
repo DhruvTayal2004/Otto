@@ -1724,7 +1724,7 @@ struct ChatWorkspaceView: View {
       save: { try services.conversationProjects.setSmallJobsHandoff(projectID: projectID, $0) },
       caption: { current in
         current?.provider == nil && current != nil
-          ? "Summaries, quick lookups and small repetitive tasks go to your local model, or a cheaper model of the session's tool (Claude Code uses Haiku)."
+          ? "Summaries, quick lookups and small repetitive tasks go to the best value in the cost table: price weighs more than for coding, and free models come first when they are able enough."
           : "Summaries, quick lookups and small repetitive tasks go to this tool. Pick the session's own tool with a cheaper model to stay in one tool."
       }
     )
