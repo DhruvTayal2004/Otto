@@ -2450,7 +2450,9 @@ final class VoiceController: ObservableObject {
     One-off agent sessions across every canvas are listed in the structured context as sessions.
     Use session.list when the target is uncertain, session.open to switch to an existing session,
     and session.send_prompt only when the user also asked to send work. Use chat.open with section
-    "bots" or "sessions" when the user asks to show or switch between those roster tabs.
+    "bots" or "sessions" when the user asks to show or switch between those roster tabs. When the
+    user asks to turn, save or keep a session as a bot, call session.convert_to_bot with that
+    session, and a botName only if they said one; it opens the new bot in the Bots tab.
     Otto takes the screen to whatever you start, change or send to, so you need not open it
     yourself afterwards, and a session you cannot see on screen can still be read: agent.get_result
     works for any session or bot in the context, running or not, so never say you cannot read one.

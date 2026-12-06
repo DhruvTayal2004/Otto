@@ -352,6 +352,68 @@ public struct SessionSendPromptTool: OttoTool {
   }
 }
 
+public struct SessionConvertToBotInput: Codable, Sendable {
+  public var session: String
+  public var botName: String?
+  public var closeOriginal: Bool?
+  public init(session: String, botName: String? = nil, closeOriginal: Bool? = nil) {
+    self.session = session
+    self.botName = botName
+    self.closeOriginal = closeOriginal
+  }
+}
+
+public struct SessionConvertToBotOutput: Codable, Sendable, Equatable {
+  public var profileID: UUID
+  public var agentID: UUID
+  public var name: String
+  public var jobTitle: String?
+  public var sessionID: UUID
+  public var closedOriginal: Bool
+}
+
+/// Saves a one-off session as a Bots-mode bot with the session's launch settings and a summary of
+/// its conversation, then opens the bot. Agents may ask; the person approves in the chat.
+public struct SessionConvertToBotTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "session.convert_to_bot",
+    description:
+      "Turns an existing one-off session from Chat › Sessions into a saved bot and opens it in the "
+      + "Bots tab. The bot keeps the session's harness, account, model, effort, working folder, "
+      + "permission mode and execution strategy; its job title and instructions are drafted from "
+      + "the conversation, and a summary of the session is saved to its notes. The original "
+      + "session stays unless closeOriginal is true. Only the user can approve this.",
+    inputSchema: .objectSchema(
+      properties: [
+        "session": .stringSchema(description: "Exact session name or stable session UUID"),
+        "botName": .stringSchema(
+          description: "Name for the new bot. Defaults to the session's name"),
+        "closeOriginal": .object([
+          "type": .string("boolean"),
+          "description": .string("Close the original session afterwards. Defaults to false"),
+        ]),
+      ],
+      required: ["session"]),
+    outputSchema: .objectSchema(),
+    requiredScopes: [.agentControl, .canvasWrite],
+    riskLevel: .consequential
+  )
+  private let handler:
+    @Sendable (SessionConvertToBotInput, ToolContext) async throws -> SessionConvertToBotOutput
+  public init(
+    handler:
+      @escaping @Sendable (SessionConvertToBotInput, ToolContext) async throws
+      -> SessionConvertToBotOutput
+  ) {
+    self.handler = handler
+  }
+  public func call(_ input: SessionConvertToBotInput, context: ToolContext) async throws
+    -> SessionConvertToBotOutput
+  {
+    try await handler(input, context)
+  }
+}
+
 public struct TeamControlSummary: Codable, Sendable, Equatable {
   public var channelID: UUID
   public var name: String
@@ -869,6 +931,13 @@ extension ApplicationServices {
           toSession: input.sessionID,
           prompt: input.prompt
         )
+      })
+    try await registry.register(
+      SessionConvertToBotTool { [weak self] input, context in
+        guard let self else {
+          throw ToolRegistryError.invalidInput("Otto services are unavailable")
+        }
+        return try await self.controlConvertSessionToBot(input, context: context)
       })
     try await registry.register(
       TeamListTool { [weak self] in

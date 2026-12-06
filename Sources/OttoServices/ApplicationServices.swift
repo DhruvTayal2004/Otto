@@ -1370,7 +1370,7 @@ public final class ApplicationServices: ObservableObject {
           provider: profile.provider,
           displayName: profile.name,
           prompt: prompt,
-          workingDirectory: workspacePath,
+          workingDirectory: launchDirectory(for: profile),
           x: point.x,
           y: point.y,
           model: profile.model,
@@ -1503,7 +1503,8 @@ public final class ApplicationServices: ObservableObject {
           executionStrategy: profile.executionStrategy,
           isolatedWorktree: profile.isolatedWorktree,
           skillIDs: profile.skillIDs,
-          subagents: profile.subagents
+          subagents: profile.subagents,
+          workingDirectory: profile.workingDirectory
         ))
     }
     let saved = try agentProfiles.save(profile)
@@ -1807,26 +1808,7 @@ public final class ApplicationServices: ObservableObject {
   }
 
   func controlOpenSession(_ target: String) throws -> SessionPromptOutput {
-    let requested = target.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !requested.isEmpty else {
-      throw ToolRegistryError.invalidInput("Session name or ID cannot be empty")
-    }
-    let sessions = controlSessionList().sessions
-    let matches: [SessionControlSummary]
-    if let id = UUID(uuidString: requested) {
-      matches = sessions.filter { $0.sessionID == id }
-    } else {
-      matches = sessions.filter {
-        $0.name.compare(requested, options: [.caseInsensitive]) == .orderedSame
-      }
-    }
-    guard let session = matches.first else {
-      throw ToolRegistryError.invalidInput("No session found for \(requested)")
-    }
-    guard matches.count == 1 else {
-      throw ToolRegistryError.invalidInput(
-        "More than one session is named \(requested); use the stable session UUID")
-    }
+    let session = try resolveControlSession(target)
     store.setWorkspaceSurface(.chat)
     store.dispatch(.focusNode(session.sessionID), targetCanvasID: session.canvasID)
     botNavigationRequest = BotNavigationRequest(destination: .session(session.sessionID))

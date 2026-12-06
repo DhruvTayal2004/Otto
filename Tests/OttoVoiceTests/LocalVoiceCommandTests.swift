@@ -267,6 +267,46 @@ struct LocalVoiceCommandTests {
     #expect(await capture.last(tool: "surface.set")?["surface"] == "chat")
   }
 
+  @Test("Turning a session into a bot is spoken locally and never guesses")
+  func sessionToBotCommands() async throws {
+    let registry = ToolRegistry()
+    let capture = VoiceBotControlCapture()
+    try await registry.register(VoiceSessionConvertProbe(capture: capture))
+    try await registry.register(VoiceSessionOpenProbe(capture: capture))
+    let router = LocalVoiceCommandRouter(
+      registry: registry,
+      context: ToolContext(
+        actorID: "session-bot-voice-test", scopes: Set(ToolScope.allCases), source: .voice)
+    )
+    let beckID = UUID()
+    await router.updateContext(
+      VoiceContext(
+        activeCanvas: VoiceCanvasContext(
+          id: UUID(), name: "Work", workspace: "/tmp/work", layout: .freeform),
+        nodes: [],
+        sessions: [
+          VoiceSessionContext(
+            id: beckID, name: "Beck", canvasID: UUID(), provider: .codex, status: .idle)
+        ],
+        bots: [],
+        teams: []
+      ))
+
+    for phrase in ["Turn Beck into a bot", "save the Beck session as a bot.", "Make Beck a bot"] {
+      #expect(
+        try await router.execute(phrase)
+          == .completed(
+            toolName: "session.convert_to_bot", confirmation: "Turned Beck into a bot"))
+      #expect(await capture.last(tool: "session.convert_to_bot")?["session"] == beckID.uuidString)
+    }
+    #expect(
+      try await router.execute("Turn session Zed into a bot")
+        == .clarification("I cannot find a session named Zed."))
+    #expect(
+      try await router.execute("Open Beck session")
+        == .completed(toolName: "session.open", confirmation: "Opened Beck"))
+  }
+
   @Test("Spoken relay continues an agent whose transport had just closed")
   func relayContinuesExitedAgent() async throws {
     // A waiting agent whose one-shot CLI closed its PTY a beat before the exit event lands:
@@ -564,6 +604,20 @@ private struct VoiceChatOpenProbe: OttoTool {
   struct Input: Codable, Sendable { let section: String }
   func call(_ input: Input, context: ToolContext) async throws -> Bool {
     await capture.append(Self.definition.name, ["section": input.section])
+    return true
+  }
+}
+
+private struct VoiceSessionConvertProbe: OttoTool {
+  static let definition = ToolDefinition(
+    name: "session.convert_to_bot", description: "probe",
+    inputSchema: .objectSchema(
+      properties: ["session": .stringSchema()], required: ["session"]),
+    outputSchema: .objectSchema(), requiredScopes: [], riskLevel: .consequential)
+  let capture: VoiceBotControlCapture
+  struct Input: Codable, Sendable { let session: String }
+  func call(_ input: Input, context: ToolContext) async throws -> Bool {
+    await capture.append(Self.definition.name, ["session": input.session])
     return true
   }
 }

@@ -35,6 +35,8 @@ public struct BotCreationRequest: Sendable {
   public var permissionMode: String
   public var executionStrategy: AgentExecutionStrategy
   public var isolatedWorktree: Bool
+  /// Folder the bot's sessions start in; nil uses the workspace folder.
+  public var workingDirectory: String?
   public var subagents: [BotSubagentConfiguration]?
   public var skillIDs: [String]
   public var avatarRef: String?
@@ -61,7 +63,8 @@ public struct BotCreationRequest: Sendable {
     avatarRef: String? = nil,
     shape: String? = nil,
     colorHex: String? = nil,
-    photoSourceURL: URL? = nil
+    photoSourceURL: URL? = nil,
+    workingDirectory: String? = nil
   ) {
     self.profileID = profileID
     self.name = name
@@ -82,6 +85,7 @@ public struct BotCreationRequest: Sendable {
     self.shape = shape
     self.colorHex = colorHex
     self.photoSourceURL = photoSourceURL
+    self.workingDirectory = workingDirectory
   }
 }
 
@@ -125,6 +129,7 @@ extension ApplicationServices {
       skillIDs: request.skillIDs
     )
     profile.subagents = request.subagents
+    profile.workingDirectory = request.workingDirectory
     var importedPhotoPath: String?
 
     do {

@@ -77,6 +77,23 @@ public actor LocalVoiceCommandRouter {
       return .completed(toolName: "browser.open", confirmation: browser.confirmation)
     }
 
+    switch sessionConvertAction(command) {
+    case .match(let session):
+      _ = try await registry.call(
+        name: "session.convert_to_bot",
+        input: .object(["session": .string(session.id.uuidString)]),
+        context: toolContext
+      )
+      return .completed(
+        toolName: "session.convert_to_bot", confirmation: "Turned \(session.name) into a bot")
+    case .ambiguous(let names):
+      return .clarification("Which session did you mean: \(names.joined(separator: ", "))?")
+    case .missing(let requested):
+      return .clarification("I cannot find a session named \(requested).")
+    case .noMatch:
+      break
+    }
+
     switch sessionOpenAction(command) {
     case .match(let session):
       _ = try await registry.call(
@@ -308,6 +325,27 @@ public actor LocalVoiceCommandRouter {
       words[targetIndex] == "session"
       ? words.dropFirst(targetIndex + 1).first ?? "that session"
       : words[targetIndex]
+    return .missing(requested)
+  }
+
+  /// "Turn Beck into a bot", "save the KitnaEMI session as a bot", "make Beck a bot".
+  private func sessionConvertAction(_ transcript: String) -> NamedMatch<VoiceSessionContext> {
+    guard let context = voiceContext else { return .noMatch }
+    let verb =
+      #"(?i)^\s*(?:please\s+)?(?:turn|convert|make|save|keep)\s+(?:the\s+)?(?:session\s+)?"#
+    let tail = #"(?:\s+session)?\s+(?:in(?:to)?\s+|as\s+)?(?:a\s+)?(?:saved\s+)?bot\s*[.!]?\s*$"#
+    var matches: [VoiceSessionContext] = []
+    for session in availableSessions(in: context) {
+      let escaped = NSRegularExpression.escapedPattern(for: session.name)
+      if matchesAny(transcript, patterns: [verb + escaped + tail]) { matches.append(session) }
+    }
+    if matches.count == 1 { return .match(matches[0]) }
+    if matches.count > 1 { return .ambiguous(matches.map(\.name)) }
+    // Only claim an unknown name when the person said "session"; "make a bot" is not a request
+    // to convert anything.
+    guard normalizedWords(transcript).contains("session"),
+      let requested = firstCapture(in: transcript, patterns: [verb + #"(.+?)"# + tail])
+    else { return .noMatch }
     return .missing(requested)
   }
 

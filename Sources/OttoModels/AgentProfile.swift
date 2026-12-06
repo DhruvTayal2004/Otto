@@ -24,6 +24,9 @@ public struct AgentProfile: Identifiable, Codable, Equatable, Sendable {
   public var permissionMode: String
   public var executionStrategy: AgentExecutionStrategy
   public var isolatedWorktree: Bool
+  /// Folder new sessions start in. Nil starts in the workspace folder. Set when a bot is made
+  /// from a session that worked elsewhere; machine-local, so never part of a share manifest.
+  public var workingDirectory: String? = nil
   public var skillIDs: [String]
   public var revision: Int
   public var schemaVersion: Int
@@ -49,7 +52,8 @@ public struct AgentProfile: Identifiable, Codable, Equatable, Sendable {
     schemaVersion: Int = AgentProfile.currentSchemaVersion,
     createdAt: Date = .now,
     updatedAt: Date = .now,
-    archivedAt: Date? = nil
+    archivedAt: Date? = nil,
+    workingDirectory: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -69,6 +73,7 @@ public struct AgentProfile: Identifiable, Codable, Equatable, Sendable {
     self.createdAt = createdAt
     self.updatedAt = updatedAt
     self.archivedAt = archivedAt
+    self.workingDirectory = workingDirectory
   }
 
   public var isArchived: Bool { archivedAt != nil }

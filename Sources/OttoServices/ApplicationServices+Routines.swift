@@ -450,7 +450,7 @@ extension ApplicationServices {
           provider: provider,
           displayName: profile?.name ?? routine.name,
           prompt: prompt,
-          workingDirectory: workspacePath,
+          workingDirectory: launchDirectory(for: profile),
           x: canvas.viewport.centerX - 170 + offset,
           y: canvas.viewport.centerY - 100 + offset,
           model: routine.model ?? profile?.model,

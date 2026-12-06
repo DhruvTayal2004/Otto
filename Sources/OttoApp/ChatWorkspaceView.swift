@@ -178,6 +178,7 @@ struct ChatWorkspaceView: View {
   @State private var pendingDeletion: DeletionTarget?
   @State private var pendingClear: ClearChatTarget?
   @State private var editingBot: AgentProfile?
+  @State private var convertingSession: SessionConversionTarget?
   @State private var editingTeam: BotChannel?
   @State private var sidebarQuery = ""
   @State private var collapsedGroups: Set<SidebarGroup> = []
@@ -529,6 +530,11 @@ struct ChatWorkspaceView: View {
       )
     )
     .modifier(SessionLaunchErrorAlert(message: $sessionLaunchError))
+    .modifier(
+      SessionToBotPresentation(
+        target: $convertingSession, services: services, palette: palette,
+        converted: selectHiredBot)
+    )
     #if DEBUG
       .modifier(DevProbeHireSheet(showing: $showingHire))
       .modifier(
@@ -1990,6 +1996,13 @@ struct ChatWorkspaceView: View {
         withAnimation(motion.enter(.moderate)) { showingSidebar.toggle() }
       }
       Spacer(minLength: 8)
+      if let agent = chromeAgent, selectedSessionID == agent.id, canConvertToBot(agent) {
+        chromeControl(
+          symbol: "person.crop.circle.badge.plus", isOn: false, help: "Turn into bot"
+        ) {
+          beginSessionConversion(agent)
+        }
+      }
       if chromeAgent != nil {
         chromeControl(
           symbol: "list.bullet.rectangle",
@@ -2909,6 +2922,10 @@ struct ChatWorkspaceView: View {
       Button("Clear chat…", systemImage: "eraser") {
         pendingClear = ClearChatTarget(id: node.id, name: node.displayName, isBot: false)
       }
+      Button("Turn into bot…", systemImage: "person.crop.circle.badge.plus") {
+        beginSessionConversion(node)
+      }
+      .disabled(!canConvertToBot(node))
       Divider()
       Button("Move up", systemImage: "chevron.up") { moveSession(node, by: -1) }
         .disabled(filteredSessions.firstIndex(where: { $0.id == node.id }) == 0)
@@ -2929,6 +2946,17 @@ struct ChatWorkspaceView: View {
     Binding(
       get: { renamingSessionID != nil },
       set: { if !$0 { renamingSessionID = nil } })
+  }
+
+  /// Terminal sessions have no coding agent to keep, so they cannot become bots.
+  private func canConvertToBot(_ node: OttoNode) -> Bool {
+    guard let provider = node.agentDefinition?.provider else { return false }
+    return provider != .shell && sessionAgents.contains(where: { $0.id == node.id })
+  }
+
+  private func beginSessionConversion(_ node: OttoNode) {
+    guard canConvertToBot(node) else { return }
+    convertingSession = SessionConversionTarget(id: node.id, name: node.displayName)
   }
 
   private func moveSession(_ node: OttoNode, by delta: Int) {
@@ -6155,6 +6183,30 @@ private struct SessionRenameAlert: ViewModifier {
         .disabled(trimmedName.isEmpty)
     } message: {
       Text("Name this conversation without changing the bot or its history.")
+    }
+  }
+}
+
+/// The session a person chose to turn into a bot, held while the sheet is open.
+struct SessionConversionTarget: Identifiable, Equatable {
+  let id: UUID
+  let name: String
+}
+
+/// Presents Turn into bot. A separate modifier for the same type-checker reason as the ones below.
+private struct SessionToBotPresentation: ViewModifier {
+  @Binding var target: SessionConversionTarget?
+  let services: ApplicationServices
+  let palette: OttoPalette
+  let converted: (AgentProfile) -> Void
+
+  func body(content: Content) -> some View {
+    content.sheet(item: $target) { pending in
+      SessionToBotSheet(
+        services: services, sessionID: pending.id, sessionName: pending.name,
+        converted: converted
+      )
+      .environment(\.ottoPalette, palette)
     }
   }
 }
