@@ -128,7 +128,7 @@ struct BackupSettingsView: View {
     do {
       try OttoBackup.stageRestore(
         from: url, workspacePath: workspacePath, locations: .live)
-      try Self.relaunch()
+      try OttoRelaunch.now()
     } catch {
       status = "Could not restore: \(error.localizedDescription)"
     }
@@ -149,10 +149,13 @@ struct BackupSettingsView: View {
     lines.append("• \(manifest.settingsCount) setting\(manifest.settingsCount == 1 ? "" : "s")")
     return lines.joined(separator: "\n")
   }
+}
 
-  /// Quits and reopens Otto. A detached shell waits for this process to exit, so the staged
-  /// restore is applied by the next launch.
-  private static func relaunch() throws {
+@MainActor
+enum OttoRelaunch {
+  /// Quits and reopens Otto. A detached shell waits for this process to exit, so whatever the
+  /// next launch should pick up (a staged restore, a new privacy grant) is applied.
+  static func now() throws {
     let helper = Process()
     helper.executableURL = URL(fileURLWithPath: "/bin/sh")
     helper.arguments = [

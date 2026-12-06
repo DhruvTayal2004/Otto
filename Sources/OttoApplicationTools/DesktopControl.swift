@@ -186,7 +186,9 @@ public struct DesktopControlStatus: Codable, Sendable, Equatable {
     if accessibility != .granted {
       setup =
         "Otto needs macOS Accessibility permission before bots can see or operate apps. The "
-        + "person grants it once: Otto's Settings, Desktop control, Grant access."
+        + "person grants it once: Otto's Settings, Desktop control, Grant access. If Otto is "
+        + "already switched on in System Settings, that grant belongs to an older Otto build: "
+        + "click Reset permission there and switch Otto on again."
     }
     return DesktopControlStatus(
       installed: true, executable: executable, version: data?["version"]?.stringValue,

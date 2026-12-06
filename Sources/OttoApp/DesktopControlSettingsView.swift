@@ -7,11 +7,23 @@ import SwiftUI
 /// Whether desktop control works from this app process, answered without launching anything.
 /// Otto spawns agent-desktop itself, so macOS attributes the Accessibility grant to Otto, and
 /// `AXIsProcessTrusted` is the same answer the CLI gets.
+///
+/// macOS ties a grant to the app's code signature. An ad-hoc signed Otto has no stable identity,
+/// so a grant made for an earlier build still shows as switched on in System Settings while
+/// this build stays untrusted. The fix is to remove the stale entry and grant again.
 enum DesktopControlReadiness {
   static var isInstalled: Bool { AgentDesktopLocator.isInstalled }
   static var hasAccessibility: Bool { AXIsProcessTrusted() }
+  /// Cached by macOS for the life of the process: a new grant shows only after a relaunch.
   static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
   static var isReady: Bool { isInstalled && hasAccessibility }
+
+  static var appName: String {
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+      ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Otto"
+  }
+  static var bundleIdentifier: String? { Bundle.main.bundleIdentifier }
+  static var appPath: String { Bundle.main.bundleURL.path }
 }
 
 @MainActor
@@ -32,10 +44,15 @@ final class DesktopControlSetupModel: ObservableObject {
     }
   }
 
-  func refresh() async {
-    installed = DesktopControlReadiness.isInstalled
+  /// Re-reads the permissions only. Cheap enough to poll while the settings are open.
+  func refreshPermissions() {
     accessibility = DesktopControlReadiness.hasAccessibility
     screenRecording = DesktopControlReadiness.hasScreenRecording
+  }
+
+  func refresh() async {
+    installed = DesktopControlReadiness.isInstalled
+    refreshPermissions()
     executable = AgentDesktopLocator.executablePath()
     guard installed else {
       version = nil
@@ -64,31 +81,69 @@ final class DesktopControlSetupModel: ObservableObject {
     await refresh()
   }
 
-  /// Opens System Settings with agent-desktop's own guide, which shows which app to add.
+  /// Asks macOS to list this exact Otto build under Accessibility, then opens that pane.
+  /// agent-desktop runs as Otto's child, so this is the grant it uses too.
   func grantAccess() async {
-    busy = "Opening System Settings…"
-    message = nil
-    do {
-      let result = try await runner.run(["permissions", "--guide"], timeout: .seconds(20))
-      let guide = result.envelope?["data"]?["guide"]?.stringValue
-      message =
-        guide == "not_needed"
-        ? "Access is already granted."
-        : "Follow the guide in System Settings, then come back here. Otto is the app to add."
-    } catch {
-      message =
-        "Could not start the guide: \(error.localizedDescription). Open System Settings › Privacy & Security › Accessibility and add Otto."
+    // The value of kAXTrustedCheckOptionPrompt; the global is not concurrency-safe in Swift 6.
+    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+    if AXIsProcessTrustedWithOptions(options) {
+      message = "Access is already granted."
+    } else {
       Self.openPrivacyPane("Privacy_Accessibility")
+      message = Self.enableHint(pane: "Accessibility")
     }
-    busy = nil
     await refresh()
   }
 
   func requestScreenRecording() async {
     if !CGRequestScreenCaptureAccess() {
       Self.openPrivacyPane("Privacy_ScreenCapture")
+      message =
+        Self.enableHint(pane: "Screen Recording")
+        + " macOS applies Screen Recording only after Otto relaunches."
     }
     await refresh()
+  }
+
+  /// Removes Otto's stale grants (made for an older build) so macOS can register this one.
+  func resetPermissions() async {
+    guard let bundleID = DesktopControlReadiness.bundleIdentifier else { return }
+    busy = "Resetting Otto's permissions…"
+    message = nil
+    var failures: [String] = []
+    for service in ["Accessibility", "ScreenCapture"] {
+      if let failure = await Self.run(
+        executable: "/usr/bin/tccutil", arguments: ["reset", service, bundleID],
+        timeout: .seconds(20))
+      {
+        failures.append(failure)
+      }
+    }
+    busy = nil
+    if failures.isEmpty {
+      await grantAccess()
+      message =
+        "Removed the old entries. " + Self.enableHint(pane: "Accessibility")
+    } else {
+      message =
+        "Could not reset: \(failures.joined(separator: "; ")). In System Settings, select Otto, click −, then add it again."
+      Self.openPrivacyPane("Privacy_Accessibility")
+    }
+  }
+
+  func relaunch() {
+    do { try OttoRelaunch.now() } catch {
+      message = "Could not relaunch Otto: \(error.localizedDescription). Quit and reopen it."
+    }
+  }
+
+  /// Names the exact app to switch on, since several Otto builds can be listed.
+  static func enableHint(pane: String) -> String {
+    let id = DesktopControlReadiness.bundleIdentifier.map { ", \($0)" } ?? ""
+    return
+      "In System Settings › Privacy & Security › \(pane), switch on “\(DesktopControlReadiness.appName)” "
+      + "(\(DesktopControlReadiness.appPath)\(id)). If it is already on but Otto still shows it as "
+      + "missing, the grant belongs to an older build: click Reset permission."
   }
 
   private static func openPrivacyPane(_ anchor: String) {
@@ -173,18 +228,25 @@ struct DesktopControlSettingsView: View {
         ) {
           if !model.accessibility {
             Button("Grant access") { Task { await model.grantAccess() } }
-              .disabled(!model.installed)
+            Button("Reset permission") { Task { await model.resetPermissions() } }
           }
         }
         statusRow(
           title: "Screen Recording",
           detail: model.screenRecording
             ? "Bots may take screenshots when you allow one"
-            : "Only needed for screenshots; bots work without it",
+            : "Only needed for screenshots. Switched it on already? macOS applies it after Otto relaunches.",
           ok: model.screenRecording
         ) {
           if !model.screenRecording {
             Button("Allow") { Task { await model.requestScreenRecording() } }
+            Button("Relaunch Otto") { model.relaunch() }
+          }
+        }
+        if !model.accessibility || !model.screenRecording {
+          LabeledContent("App to switch on") {
+            Text("\(DesktopControlReadiness.appName) · \(DesktopControlReadiness.appPath)")
+              .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
           }
         }
         HStack {
@@ -229,7 +291,14 @@ struct DesktopControlSettingsView: View {
       }
     }
     .formStyle(.grouped)
-    .task { await model.refresh() }
+    .task {
+      await model.refresh()
+      // System Settings can sit beside Otto, so keep watching while this view is open.
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(2))
+        model.refreshPermissions()
+      }
+    }
     .onReceive(
       NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
     ) { _ in Task { await model.refresh() } }

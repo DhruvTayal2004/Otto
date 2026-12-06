@@ -228,6 +228,8 @@ struct DesktopToolsTests {
     #expect(status.screenRecording == .granted)
     #expect(status.isReady == false)
     #expect(status.setup?.contains("Accessibility") == true)
+    // A switch left on for an older ad-hoc build must point the person at Reset.
+    #expect(status.setup?.contains("Reset permission") == true)
 
     let granted = try JSONDecoder().decode(
       JSONValue.self,
