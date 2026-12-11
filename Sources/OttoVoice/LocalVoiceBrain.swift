@@ -41,11 +41,16 @@ public struct LocalVoiceBrainConfiguration: Sendable {
   /// How long the assistant may stay completely silent while a request is open before it is
   /// judged stuck. Any output at all, including a tool running, counts as life.
   public var silenceLimit: Duration
+  /// Variables for the assistant that the surrounding session must not decide: the Claude
+  /// account Otto signed in, whose sign-in does not live in the Mac's default location.
+  public var accountEnvironment: @Sendable () async -> [String: String]
 
   public init(
     executable: URL, model: String = "haiku", instructions: String,
-    silenceLimit: Duration = .seconds(60)
+    silenceLimit: Duration = .seconds(60),
+    accountEnvironment: @escaping @Sendable () async -> [String: String] = { [:] }
   ) {
+    self.accountEnvironment = accountEnvironment
     self.executable = executable
     self.model = model
     self.instructions = instructions
@@ -126,6 +131,7 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     process.arguments = Self.arguments(configuration: configuration, settings: settingsURL)
     process.currentDirectoryURL = directory
     process.environment = Self.environment(ProcessInfo.processInfo.environment)
+      .merging(await configuration.accountEnvironment()) { _, account in account }
     let stdin = Pipe()
     let stdout = Pipe()
     process.standardInput = stdin

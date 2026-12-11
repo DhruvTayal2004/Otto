@@ -1869,7 +1869,18 @@ final class VoiceController: ObservableObject {
     if thinkingProvider == .claudeCode {
       return ClaudeCodeVoiceBrain(
         configuration: LocalVoiceBrainConfiguration(
-          executable: executable, model: model ?? "haiku", instructions: instructions))
+          executable: executable, model: model ?? "haiku", instructions: instructions,
+          accountEnvironment: { [services] in
+            // Otto signs Claude in under its own account folder, not the Mac's default one. Left
+            // out, the assistant starts logged out and never answers.
+            let accounts = await MainActor.run { services.providerAccounts }
+            let accountID = await MainActor.run {
+              accounts.effectiveAccountID(agentAccountID: nil, projectDefaultAccountID: nil)
+            }
+            let launch = try? await accounts.launchContext(
+              accountID: accountID, provider: .claudeCode)
+            return launch?.environment ?? [:]
+          }))
     }
     return HarnessVoiceBrain(provider: thinkingProvider, model: model, instructions: instructions)
   }
