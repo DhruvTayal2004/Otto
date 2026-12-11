@@ -38,11 +38,18 @@ public struct LocalVoiceBrainConfiguration: Sendable {
   public var executable: URL
   public var model: String
   public var instructions: String
+  /// How long the assistant may stay completely silent while a request is open before it is
+  /// judged stuck. Any output at all, including a tool running, counts as life.
+  public var silenceLimit: Duration
 
-  public init(executable: URL, model: String = "haiku", instructions: String) {
+  public init(
+    executable: URL, model: String = "haiku", instructions: String,
+    silenceLimit: Duration = .seconds(60)
+  ) {
     self.executable = executable
     self.model = model
     self.instructions = instructions
+    self.silenceLimit = silenceLimit
   }
 }
 
@@ -63,6 +70,12 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   /// Replies still on their way from requests that were interrupted; their text is not spoken.
   private var abandonedReplies = 0
   private var awaitingReply = false
+  /// Kept so the assistant can be started again after it stalls or dies.
+  private var tools: [ToolDefinition] = []
+  private var toolCall: LocalToolProtocol.Call?
+  private var launchCount = 0
+  private var lastOutput = ContinuousClock.now
+  private var watchdog: Task<Void, Never>?
 
   public init(configuration: LocalVoiceBrainConfiguration) {
     self.configuration = configuration
@@ -72,6 +85,13 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   }
 
   public func start(tools: [ToolDefinition], call: @escaping LocalToolProtocol.Call) async throws {
+    self.tools = tools
+    toolCall = call
+    try await launch()
+  }
+
+  private func launch() async throws {
+    guard let call = toolCall else { return }
     guard FileManager.default.isExecutableFile(atPath: configuration.executable.path) else {
       throw LocalVoiceBrainError.assistantMissing
     }
@@ -118,6 +138,8 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     }
     self.process = process
     input = stdin.fileHandleForWriting
+    launchCount += 1
+    let launched = launchCount
     let handle = stdout.fileHandleForReading
     readTask = Task { [weak self] in
       do {
@@ -125,7 +147,7 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
           await self?.handle(line: line)
         }
       } catch {}
-      await self?.ended()
+      await self?.ended(launch: launched)
     }
   }
 
@@ -154,14 +176,52 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   }
 
   public func ask(_ text: String) async {
+    // A stalled or dead assistant is replaced here, so the next sentence works instead of
+    // being written to a pipe nobody reads.
+    if process?.isRunning != true {
+      teardown()
+      do {
+        try await launch()
+      } catch {
+        continuation.yield(.failed(error.localizedDescription))
+        return
+      }
+    }
     if awaitingReply {
       abandonedReplies += 1
     }
     awaitingReply = true
+    lastOutput = .now
+    armWatchdog()
     write([
       "type": .string("user"),
       "message": .object(["role": .string("user"), "content": .string(text)]),
     ])
+  }
+
+  /// Without this, an assistant that hangs leaves voice thinking until the person speaks again.
+  private func armWatchdog() {
+    watchdog?.cancel()
+    let limit = configuration.silenceLimit
+    watchdog = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self else { return }
+        let quiet = await self.quietFor()
+        if quiet >= limit {
+          await self.stalled()
+          return
+        }
+        try? await Task.sleep(for: min(limit - quiet, .seconds(1)))
+      }
+    }
+  }
+
+  private func quietFor() -> Duration { ContinuousClock.now - lastOutput }
+
+  private func stalled() {
+    guard awaitingReply else { return }
+    teardown()
+    continuation.yield(.failed("That took too long and did not go through. Please ask again."))
   }
 
   public func interrupt() async {
@@ -176,6 +236,15 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   }
 
   public func stop() async {
+    teardown()
+    toolCall = nil
+    continuation.finish()
+  }
+
+  /// Ends the assistant process and forgets any request it was working on.
+  private func teardown() {
+    watchdog?.cancel()
+    watchdog = nil
     readTask?.cancel()
     readTask = nil
     try? input?.close()
@@ -186,7 +255,8 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     bridge = nil
     if let workDirectory { try? FileManager.default.removeItem(at: workDirectory) }
     workDirectory = nil
-    continuation.finish()
+    awaitingReply = false
+    abandonedReplies = 0
   }
 
   private func write(_ object: [String: JSONValue]) {
@@ -196,6 +266,7 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
   }
 
   private func handle(line: String) {
+    lastOutput = .now
     guard let event = Self.parse(line) else { return }
     switch event {
     case .finished, .failed:
@@ -204,6 +275,8 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
         return
       }
       awaitingReply = false
+      watchdog?.cancel()
+      watchdog = nil
       continuation.yield(event)
     case .text, .pause:
       guard abandonedReplies == 0, awaitingReply else { return }
@@ -211,8 +284,10 @@ public actor ClaudeCodeVoiceBrain: LocalVoiceThinking {
     }
   }
 
-  private func ended() {
-    guard process != nil else { return }
+  private func ended(launch: Int) {
+    // A process that was already replaced or stopped on purpose is not a failure.
+    guard process != nil, launch == launchCount else { return }
+    teardown()
     continuation.yield(
       .failed("The assistant behind local voice stopped. Is Claude Code signed in?"))
   }
