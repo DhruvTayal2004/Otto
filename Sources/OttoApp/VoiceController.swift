@@ -689,9 +689,14 @@ final class VoiceController: ObservableObject {
     }
     let catalogs = ProviderModelCatalogStore.shared
     let harnessModels = HarnessVoiceBrain.providers.compactMap { provider -> VoiceHarnessModels? in
-      guard installedThinkingProviders.contains(provider),
-        let models = catalogs.catalog(for: provider), !models.isEmpty
-      else { return nil }
+      guard installedThinkingProviders.contains(provider) else { return nil }
+      guard let models = catalogs.catalog(for: provider), !models.isEmpty else {
+        // The launch-time load can miss (slow CLI, not signed in yet) and nothing else asks
+        // again, which left voice with only Otto Harness models. Ask again; `load` skips a fresh
+        // or running discovery, and a new catalog republishes this context.
+        _ = catalogs.load(provider)
+        return nil
+      }
       return VoiceHarnessModels(
         harness: provider.rawValue,
         models: models.prefix(24).map { VoiceModelName(id: $0.id, name: $0.displayName) })

@@ -1269,8 +1269,11 @@ public struct OpenCodeOutputParser: Sendable {
     case "error":
       let error = object["error"] as? [String: Any] ?? [:]
       let data = error["data"] as? [String: Any] ?? [:]
+      // OpenCode 2.x puts the provider's text in `error.message` (e.g. an OpenRouter 402 "requires
+      // more credits"); older builds used `error.data.message`. Prefer real text over the name.
       let message =
-        data["message"] as? String ?? error["name"] as? String ?? "OpenCode run failed"
+        data["message"] as? String ?? error["message"] as? String ?? error["name"] as? String
+        ?? error["type"] as? String ?? "OpenCode run failed"
       failed = true
       diagnostics.append(message)
       events.append(.diagnostic(message))

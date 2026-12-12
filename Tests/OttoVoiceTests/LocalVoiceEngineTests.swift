@@ -719,6 +719,20 @@ private func codexModels() -> VoiceContext {
   #expect(try model("Terra") == "gpt-6.1-terra")
 }
 
+@Test func ottoHarnessDisplayNameIsCheckedAgainstTheOpenAIAPIModels() {
+  var context = codexModels()
+  context.models = [
+    VoiceHarnessModels(
+      harness: "OpenAI API", models: [VoiceModelName(id: "gpt-6.1-sol", name: "GPT-6.1-Sol")])
+  ]
+  let invented = JSONValue.object([
+    "provider": .string("Otto Harness"), "model": .string("models/6.2"),
+  ])
+  #expect(throws: ToolRegistryError.self) {
+    try VoiceModelCheck.checked(spawnArguments: invented, context: context)
+  }
+}
+
 @Test func aSessionWithNoModelNamedOrAnUnknownHarnessIsLeftAlone() throws {
   let plain = JSONValue.object(["provider": .string("Codex")])
   #expect(try VoiceModelCheck.checked(spawnArguments: plain, context: codexModels()) == plain)
