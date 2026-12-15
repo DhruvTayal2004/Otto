@@ -400,6 +400,40 @@ struct ChatWorkspaceView: View {
   }
 
   var body: some View {
+    chatPresentations
+      .alert("New folder", isPresented: $showingNewFolderAlert) {
+        TextField("Folder name (e.g. Launch, Research)", text: $newFolderDraft)
+        Button("Create") {
+          let name = newFolderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+          newFolderDraft = ""
+          guard !name.isEmpty else { return }
+          _ = try? services.sidebarSections.createSection(name: name)
+        }
+        Button("Cancel", role: .cancel) { newFolderDraft = "" }
+      } message: {
+        Text("Group bots and teams into a collapsible sidebar folder.")
+      }
+      .alert(
+        "Rename folder",
+        isPresented: Binding(
+          get: { renamingFolder != nil },
+          set: { if !$0 { renamingFolder = nil } }
+        )
+      ) {
+        TextField("Folder name", text: $renameFolderDraft)
+        Button("Save") {
+          if let folder = renamingFolder {
+            try? services.sidebarSections.renameSection(id: folder.id, name: renameFolderDraft)
+          }
+          renamingFolder = nil
+        }
+        Button("Cancel", role: .cancel) { renamingFolder = nil }
+      }
+  }
+
+  // Keep the shell, event handlers and presentations in separate opaque expressions. The
+  // combined expression exceeds Swift's type-checking budget on clean hosted builds.
+  private var chatLayout: some View {
     VStack(spacing: 0) {
       windowChrome
       HStack(spacing: 0) {
@@ -455,194 +489,174 @@ struct ChatWorkspaceView: View {
         }
       }
     }
-    // The chat root sits directly over the theme backdrop, so matte themes let it breathe.
-    // Over theme artwork, Chat is the photo plus one light frost across the whole window:
-    // no per-message cards or panels. The frost follows light/dark so text stands out.
-    .background {
-      if hasThemeArtwork && !reduceTransparency {
-        Rectangle().fill(.ultraThinMaterial)
-      } else {
-        chatBackdrop
-      }
-    }
-    .overlay(alignment: .topLeading) { sessionCreatorLayer }
-    .modifier(
-      SessionRenameAlert(
-        isPresented: isRenamingSession, name: $sessionNameDraft,
-        cancel: { renamingSessionID = nil }, save: saveSessionName)
-    )
-    .onAppear {
-      if sessionCanvasID == nil { sessionCanvasID = store.activeCanvas.id }
-      repairSelection()
-      restoreAgentBrowserAssociations()
-      applyBotNavigation(services.botNavigationRequest)
-      if let request = services.terminalRevealRequest,
-        Date().timeIntervalSince(request.createdAt) < 5
-      {
-        applyTerminalReveal(request)
-      }
-    }
-    .task(id: services.defaultWorkspacePath) {
-      sessionOrder.load(workspacePath: services.defaultWorkspacePath)
-    }
-    .onChange(of: services.terminalRevealRequest) { _, request in
-      if let request { applyTerminalReveal(request) }
-    }
-    .onChange(of: services.botNavigationRequest) { _, request in
-      applyBotNavigation(request)
-    }
-    .onChange(of: services.agentBrowserOpenRequest) { _, request in
-      applyAgentBrowserOpenRequest(request)
-    }
-    .onChange(of: store.activeCanvas.id) { _, _ in repairSelection() }
-    .onChange(of: navigation) { _, _ in
-      if showingNewAgentCanvas { showingNewAgentCanvas = false }
-    }
-    .onChange(of: canvasSelections) { previous, current in
-      guard
-        let target = changedChatFocusedAgentTarget(
-          previous: previous,
-          current: current,
-          canvases: store.snapshot.canvases,
-          hiredProfileIDs: hiredProfileIDs
-        )
-      else { return }
-      applyFocusedAgentTarget(target)
-    }
-    .onChange(of: store.snapshot.canvases.map(\.id)) { _, canvasIDs in
-      if let sessionCanvasID, !canvasIDs.contains(sessionCanvasID) {
-        self.sessionCanvasID = store.activeCanvas.id
-      }
-    }
-    .onChange(of: agents.map(\.id)) { _, _ in repairSelection() }
-    .onChange(of: roster.map(\.id)) { _, _ in repairSelection() }
-    .onChange(of: sessionAgents.map(\.id)) { _, _ in repairSelection() }
-    .onChange(of: notificationVisibleNodeID, initial: true) { _, nodeID in
-      CompletionNotifications.shared.visibleConversations[notificationVisibilityID] =
-        spaceVisible ? nodeID : nil
-    }
-    .onChange(of: spaceVisible) { _, visible in
-      CompletionNotifications.shared.visibleConversations[notificationVisibilityID] =
-        visible ? notificationVisibleNodeID : nil
-    }
-    .onDisappear {
-      CompletionNotifications.shared.visibleConversations.removeValue(
-        forKey: notificationVisibilityID)
-      closeAllSideChats()
-    }
-    .sheet(isPresented: $showingCreateProject) {
-      CreateConversationProjectSheet { name, folders in
-        let project = try services.conversationProjects.create(name: name, sourceFolders: folders)
-        if let channelID = projectCreationChannelID {
-          try services.selectProject(channelID: channelID, projectID: project.id)
+  }
+
+  private var chatLifecycle: some View {
+    chatLayout
+      // The chat root sits directly over the theme backdrop, so matte themes let it breathe.
+      // Over theme artwork, Chat is the photo plus one light frost across the whole window:
+      // no per-message cards or panels. The frost follows light/dark so text stands out.
+      .background {
+        if hasThemeArtwork && !reduceTransparency {
+          Rectangle().fill(.ultraThinMaterial)
         } else {
-          newSessionProjectID = project.id
-          showingSessionCreator = true
+          chatBackdrop
         }
       }
-    }
-    .sheet(isPresented: $showingHire) {
-      HireBotSheet(services: services) { profile in
-        selectHiredBot(profile, sendWelcomeKickoff: true)
-      }
-      .environment(\.ottoPalette, palette)
-    }
-    .sheet(isPresented: $showingTeam) {
-      CreateTeamSheet(services: services) { channel in
-        selectedTeamID = channel.id
-        selectedProfileID = channel.orchestratorProfileID ?? channel.memberProfileIDs.first
-        selectedSessionID = nil
-        sidebarList = .bots
-        destination = .conversation
-        if let leadID = selectedProfileID,
-          let lead = roster.first(where: { $0.profile.id == leadID })
+      .overlay(alignment: .topLeading) { sessionCreatorLayer }
+      .modifier(
+        SessionRenameAlert(
+          isPresented: isRenamingSession, name: $sessionNameDraft,
+          cancel: { renamingSessionID = nil }, save: saveSessionName)
+      )
+      .onAppear {
+        if sessionCanvasID == nil { sessionCanvasID = store.activeCanvas.id }
+        repairSelection()
+        restoreAgentBrowserAssociations()
+        applyBotNavigation(services.botNavigationRequest)
+        if let request = services.terminalRevealRequest,
+          Date().timeIntervalSince(request.createdAt) < 5
         {
-          Task { await openEntry(lead) }
+          applyTerminalReveal(request)
         }
       }
-      .environment(\.ottoPalette, palette)
-    }
-    .modifier(
-      HarnessKeySetupPresentation(
-        request: $harnessKeySetup, services: services, palette: palette,
-        launch: { request in
-          Task {
-            await launchSession(.openAI, folder: request.folder, projectID: request.projectID)
+      .task(id: services.defaultWorkspacePath) {
+        sessionOrder.load(workspacePath: services.defaultWorkspacePath)
+      }
+      .onChange(of: services.terminalRevealRequest) { _, request in
+        if let request { applyTerminalReveal(request) }
+      }
+      .onChange(of: services.botNavigationRequest) { _, request in
+        applyBotNavigation(request)
+      }
+      .onChange(of: services.agentBrowserOpenRequest) { _, request in
+        applyAgentBrowserOpenRequest(request)
+      }
+      .onChange(of: store.activeCanvas.id) { _, _ in repairSelection() }
+      .onChange(of: navigation) { _, _ in
+        if showingNewAgentCanvas { showingNewAgentCanvas = false }
+      }
+      .onChange(of: canvasSelections) { previous, current in
+        guard
+          let target = changedChatFocusedAgentTarget(
+            previous: previous,
+            current: current,
+            canvases: store.snapshot.canvases,
+            hiredProfileIDs: hiredProfileIDs
+          )
+        else { return }
+        applyFocusedAgentTarget(target)
+      }
+      .onChange(of: store.snapshot.canvases.map(\.id)) { _, canvasIDs in
+        if let sessionCanvasID, !canvasIDs.contains(sessionCanvasID) {
+          self.sessionCanvasID = store.activeCanvas.id
+        }
+      }
+      .onChange(of: agents.map(\.id)) { _, _ in repairSelection() }
+      .onChange(of: roster.map(\.id)) { _, _ in repairSelection() }
+      .onChange(of: sessionAgents.map(\.id)) { _, _ in repairSelection() }
+      .onChange(of: notificationVisibleNodeID, initial: true) { _, nodeID in
+        CompletionNotifications.shared.visibleConversations[notificationVisibilityID] =
+          spaceVisible ? nodeID : nil
+      }
+      .onChange(of: spaceVisible) { _, visible in
+        CompletionNotifications.shared.visibleConversations[notificationVisibilityID] =
+          visible ? notificationVisibleNodeID : nil
+      }
+      .onDisappear {
+        CompletionNotifications.shared.visibleConversations.removeValue(
+          forKey: notificationVisibilityID)
+        closeAllSideChats()
+      }
+  }
+
+  private var chatPresentations: some View {
+    chatLifecycle
+      .sheet(isPresented: $showingCreateProject) {
+        CreateConversationProjectSheet { name, folders in
+          let project = try services.conversationProjects.create(name: name, sourceFolders: folders)
+          if let channelID = projectCreationChannelID {
+            try services.selectProject(channelID: channelID, projectID: project.id)
+          } else {
+            newSessionProjectID = project.id
+            showingSessionCreator = true
           }
         }
-      )
-    )
-    .modifier(SessionLaunchErrorAlert(message: $sessionLaunchError))
-    #if DEBUG
-      .modifier(DevProbeHireSheet(showing: $showingHire))
-      .modifier(
-        DevProbeCEOTab { tab in
-          guard let chief = services.ceoProfile else { return }
-          selectedProfileID = chief.id
-          selectedTeamID = nil
+      }
+      .sheet(isPresented: $showingHire) {
+        HireBotSheet(services: services) { profile in
+          selectHiredBot(profile, sendWelcomeKickoff: true)
+        }
+        .environment(\.ottoPalette, palette)
+      }
+      .sheet(isPresented: $showingTeam) {
+        CreateTeamSheet(services: services) { channel in
+          selectedTeamID = channel.id
+          selectedProfileID = channel.orchestratorProfileID ?? channel.memberProfileIDs.first
           selectedSessionID = nil
           sidebarList = .bots
           destination = .conversation
-          ceoTabProfileID = chief.id
-          ceoTab = tab
-        })
-    #endif
-    .sheet(item: $editingBot) { profile in
-      HireBotSheet(services: services, editing: profile) { _ in }
-        .environment(\.ottoPalette, palette)
-    }
-    .sheet(item: $editingTeam) { channel in
-      CreateTeamSheet(services: services, editing: channel) { _ in }
-        .environment(\.ottoPalette, palette)
-    }
-    .confirmationDialog(
-      pendingDeletion.map { "Delete \($0.name)?" } ?? "Delete?",
-      isPresented: Binding(
-        get: { pendingDeletion != nil },
-        set: { if !$0 { pendingDeletion = nil } }
-      ),
-      presenting: pendingDeletion
-    ) { target in
-      Button("Delete \(target.kind == .team ? "team" : "bot")", role: .destructive) {
-        performDeletion(target)
-      }
-      Button("Cancel", role: .cancel) { pendingDeletion = nil }
-    } message: { target in
-      Text(
-        target.kind == .team
-          ? "This removes the shared team and its room from Bots. The member bots stay available."
-          : "This removes the bot profile and archives its canonical chat and private memory."
-      )
-    }
-    .modifier(ClearChatConfirmation(target: $pendingClear, services: services))
-    .alert("New folder", isPresented: $showingNewFolderAlert) {
-      TextField("Folder name (e.g. Launch, Research)", text: $newFolderDraft)
-      Button("Create") {
-        let name = newFolderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        newFolderDraft = ""
-        guard !name.isEmpty else { return }
-        _ = try? services.sidebarSections.createSection(name: name)
-      }
-      Button("Cancel", role: .cancel) { newFolderDraft = "" }
-    } message: {
-      Text("Group bots and teams into a collapsible sidebar folder.")
-    }
-    .alert(
-      "Rename folder",
-      isPresented: Binding(
-        get: { renamingFolder != nil },
-        set: { if !$0 { renamingFolder = nil } }
-      )
-    ) {
-      TextField("Folder name", text: $renameFolderDraft)
-      Button("Save") {
-        if let folder = renamingFolder {
-          try? services.sidebarSections.renameSection(id: folder.id, name: renameFolderDraft)
+          if let leadID = selectedProfileID,
+            let lead = roster.first(where: { $0.profile.id == leadID })
+          {
+            Task { await openEntry(lead) }
+          }
         }
-        renamingFolder = nil
+        .environment(\.ottoPalette, palette)
       }
-      Button("Cancel", role: .cancel) { renamingFolder = nil }
-    }
+      .modifier(
+        HarnessKeySetupPresentation(
+          request: $harnessKeySetup, services: services, palette: palette,
+          launch: { request in
+            Task {
+              await launchSession(.openAI, folder: request.folder, projectID: request.projectID)
+            }
+          }
+        )
+      )
+      .modifier(SessionLaunchErrorAlert(message: $sessionLaunchError))
+      #if DEBUG
+        .modifier(DevProbeHireSheet(showing: $showingHire))
+        .modifier(
+          DevProbeCEOTab { tab in
+            guard let chief = services.ceoProfile else { return }
+            selectedProfileID = chief.id
+            selectedTeamID = nil
+            selectedSessionID = nil
+            sidebarList = .bots
+            destination = .conversation
+            ceoTabProfileID = chief.id
+            ceoTab = tab
+          })
+      #endif
+      .sheet(item: $editingBot) { profile in
+        HireBotSheet(services: services, editing: profile) { _ in }
+          .environment(\.ottoPalette, palette)
+      }
+      .sheet(item: $editingTeam) { channel in
+        CreateTeamSheet(services: services, editing: channel) { _ in }
+          .environment(\.ottoPalette, palette)
+      }
+      .confirmationDialog(
+        pendingDeletion.map { "Delete \($0.name)?" } ?? "Delete?",
+        isPresented: Binding(
+          get: { pendingDeletion != nil },
+          set: { if !$0 { pendingDeletion = nil } }
+        ),
+        presenting: pendingDeletion
+      ) { target in
+        Button("Delete \(target.kind == .team ? "team" : "bot")", role: .destructive) {
+          performDeletion(target)
+        }
+        Button("Cancel", role: .cancel) { pendingDeletion = nil }
+      } message: { target in
+        Text(
+          target.kind == .team
+            ? "This removes the shared team and its room from Bots. The member bots stay available."
+            : "This removes the bot profile and archives its canonical chat and private memory."
+        )
+      }
+      .modifier(ClearChatConfirmation(target: $pendingClear, services: services))
   }
 
   private var launchPoint: WorldPoint {
