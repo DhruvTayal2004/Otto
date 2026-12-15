@@ -689,9 +689,14 @@ final class VoiceController: ObservableObject {
     }
     let catalogs = ProviderModelCatalogStore.shared
     let harnessModels = HarnessVoiceBrain.providers.compactMap { provider -> VoiceHarnessModels? in
-      guard installedThinkingProviders.contains(provider),
-        let models = catalogs.catalog(for: provider), !models.isEmpty
-      else { return nil }
+      guard installedThinkingProviders.contains(provider) else { return nil }
+      guard let models = catalogs.catalog(for: provider), !models.isEmpty else {
+        // The launch-time load can miss (slow CLI, not signed in yet) and nothing else asks
+        // again, which left voice with only Otto Harness models. Ask again; `load` skips a fresh
+        // or running discovery, and a new catalog republishes this context.
+        _ = catalogs.load(provider)
+        return nil
+      }
       return VoiceHarnessModels(
         harness: provider.rawValue,
         models: models.prefix(24).map { VoiceModelName(id: $0.id, name: $0.displayName) })
@@ -932,13 +937,38 @@ final class VoiceController: ObservableObject {
   /// that can speak but has no tools at all.
   private var spaceIsActive = false
 
+  /// True while the person is in an active voice conversation with the microphone live.
+  var isActivelyConversing: Bool {
+    activeMode == .talk && isCloudVoiceActive && cloudMicrophoneEnabled
+  }
+
+  /// Decides whether the newly focused space should immediately listen on arrival.
+  nonisolated static func shouldResumeListeningAfterSpaceSwitch(
+    previousWasConversing: Bool,
+    operatingMode: VoiceOperatingMode,
+    billsWhileConnected: Bool
+  ) -> Bool {
+    if previousWasConversing { return true }
+    return operatingMode == .alwaysListening && !billsWhileConnected
+  }
+
   func activateOperatingMode() async { await setSpaceActive(true) }
 
-  func setSpaceActive(_ active: Bool) async {
+  func setSpaceActive(
+    _ active: Bool,
+    handOffToNextSpace: Bool = false,
+    resumeListening: Bool = false,
+    switchedToSpaceName: String? = nil
+  ) async {
     spaceIsActive = active
     if active {
       await session.setPresentationEnabled(true)
-      if isCloudVoiceActive {
+      if resumeListening {
+        if let spaceName = switchedToSpaceName {
+          recordSpaceSwitchTrace(spaceName: spaceName)
+        }
+        await connectCloudVoice(microphoneEnabled: true)
+      } else if isCloudVoiceActive {
         await setCloudMicrophoneEnabled(operatingMode == .alwaysListening)
       } else {
         await reconcileOperatingMode()
@@ -950,7 +980,25 @@ final class VoiceController: ObservableObject {
       await stopVoicePreview()
       await stopWakeWord(nextStatus: .paused)
       await setCloudMicrophoneEnabled(false)
+      if (handOffToNextSpace || engine.billsWhileConnected) && isCloudVoiceActive {
+        await session.sleep()
+        releaseCapture(owner: "talk")
+        activeMode = nil
+      }
       await session.setPresentationEnabled(false)
+    }
+  }
+
+  private func recordSpaceSwitchTrace(spaceName: String) {
+    conversationTrace.append(
+      VoiceTraceEntry(
+        kind: .session,
+        title: "Switched to \(spaceName)",
+        detail: "Listening in \(spaceName) with a fresh conversation."
+      )
+    )
+    if conversationTrace.count > 200 {
+      conversationTrace.removeFirst(conversationTrace.count - 200)
     }
   }
 
@@ -1869,7 +1917,18 @@ final class VoiceController: ObservableObject {
     if thinkingProvider == .claudeCode {
       return ClaudeCodeVoiceBrain(
         configuration: LocalVoiceBrainConfiguration(
-          executable: executable, model: model ?? "haiku", instructions: instructions))
+          executable: executable, model: model ?? "haiku", instructions: instructions,
+          accountEnvironment: { [services] in
+            // Otto signs Claude in under its own account folder, not the Mac's default one. Left
+            // out, the assistant starts logged out and never answers.
+            let accounts = await MainActor.run { services.providerAccounts }
+            let accountID = await MainActor.run {
+              accounts.effectiveAccountID(agentAccountID: nil, projectDefaultAccountID: nil)
+            }
+            let launch = try? await accounts.launchContext(
+              accountID: accountID, provider: .claudeCode)
+            return launch?.environment ?? [:]
+          }))
     }
     return HarnessVoiceBrain(provider: thinkingProvider, model: model, instructions: instructions)
   }

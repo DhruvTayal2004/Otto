@@ -252,7 +252,10 @@ final class OttoSpaceController: ObservableObject {
     let target = active
     presentation = Task { @MainActor in
       await preceding?.value
-      if let previous { await previous.voice.setSpaceActive(false) }
+      let previousWasConversing = previous?.voice.isActivelyConversing ?? false
+      if let previous {
+        await previous.voice.setSpaceActive(false, handOffToNextSpace: previousWasConversing)
+      }
       await target.ready()
       guard active === target else { return }
       ProviderModelCatalogStore.shared.configure(
@@ -263,7 +266,16 @@ final class OttoSpaceController: ObservableObject {
       #if DEBUG
         OttoDevProbe.shared.attach(services: target.services)
       #endif
-      await target.voice.setSpaceActive(true)
+      let switchedSpaceName: String? =
+        previous != nil
+        ? (registry?.profile(workspacePath: target.id)?.name
+          ?? URL(fileURLWithPath: target.id).lastPathComponent)
+        : nil
+      await target.voice.setSpaceActive(
+        true,
+        resumeListening: previousWasConversing,
+        switchedToSpaceName: switchedSpaceName
+      )
     }
   }
 

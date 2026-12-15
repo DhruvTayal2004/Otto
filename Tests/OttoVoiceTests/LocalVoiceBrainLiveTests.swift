@@ -12,6 +12,12 @@ import Testing
 struct LocalVoiceBrainLiveTests {
   private static let executable = ProcessInfo.processInfo.environment["OTTO_LIVE_LOCAL_VOICE"]
 
+  /// The Claude account folder to sign in with, as Otto passes it to the assistant.
+  private static let account: @Sendable () async -> [String: String] = {
+    ProcessInfo.processInfo.environment["OTTO_LIVE_LOCAL_VOICE_HOME"]
+      .map { ["CLAUDE_CONFIG_DIR": $0] } ?? [:]
+  }
+
   private actor Calls {
     private(set) var names: [String] = []
     func record(_ name: String) { names.append(name) }
@@ -49,7 +55,8 @@ struct LocalVoiceBrainLiveTests {
       configuration: .init(
         executable: URL(fileURLWithPath: try #require(Self.executable)),
         instructions:
-          "You are a voice assistant. Use tools when asked. Reply in one short sentence."
+          "You are a voice assistant. Use tools when asked. Reply in one short sentence.",
+        accountEnvironment: Self.account
       ))
     try await brain.start(tools: [Self.tool]) { name, _ in
       await calls.record(name)
@@ -70,6 +77,33 @@ struct LocalVoiceBrainLiveTests {
     let second = await reply(from: brain)
     #expect(second.lowercased().contains("pineapple"))
     #expect(!second.contains("seventeen"))
+    await brain.stop()
+  }
+
+  @Test(
+    "After the assistant process is killed, the next request starts a new one and is answered",
+    .enabled(if: executable != nil), .timeLimit(.minutes(2)))
+  func recoversAfterProcessDies() async throws {
+    let marker = "recovery-marker-\(UUID().uuidString)"
+    let brain = ClaudeCodeVoiceBrain(
+      configuration: .init(
+        executable: URL(fileURLWithPath: try #require(Self.executable)),
+        instructions: "You are a voice assistant. Reply in one short sentence. \(marker)",
+        accountEnvironment: Self.account))
+    try await brain.start(tools: []) { _, _ in ("", false) }
+    await brain.ask("Reply with exactly the single word: mango")
+    #expect(await reply(from: brain).lowercased().contains("mango"))
+
+    let kill = Process()
+    kill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+    kill.arguments = ["-f", marker]
+    try kill.run()
+    kill.waitUntilExit()
+    // The death is reported once.
+    #expect(await reply(from: brain).hasPrefix("FAILED"))
+
+    await brain.ask("Reply with exactly the single word: pineapple")
+    #expect(await reply(from: brain).lowercased().contains("pineapple"))
     await brain.stop()
   }
 }

@@ -3357,6 +3357,7 @@ struct ChatWorkspaceView: View {
         active: active,
         needsYou: entry.needsYou,
         running: isBotRunning(entry),
+        activeDelegationCount: entry.activeDelegationCount,
         avatarSize: Self.sidebarAvatarSize
       ) {
         profileAvatar(entry, size: Self.sidebarAvatarSize)

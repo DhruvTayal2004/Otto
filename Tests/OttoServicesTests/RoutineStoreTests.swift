@@ -288,8 +288,48 @@ struct RoutineStoreTests {
         return UUID()
       },
       resultProvider: { _ in nil }, deliveryHandler: { _, _, _ in })
-    #expect(try await engine.fire(routine) == .skipped(reason: "overlap"))
+    #expect(try await engine.fire(routine) == .skipped(reason: "agent busy"))
     #expect(executions == 0)
+  }
+
+  @MainActor @Test func busyAgentQueuesAndFiresWhenTurnCompletes() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "otto-busy-queue-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = RoutineStore(workspacePath: root.path)
+    let bus = OttoEventBus()
+    let botProfileID = UUID()
+    let botNodeID = UUID()
+    let routine = try store.save(
+      Routine(
+        name: "Home morning brief", instruction: "Run brief",
+        trigger: .schedule(cron: "30 7 * * *", intervalSeconds: nil),
+        target: .spawnProfile(profileID: botProfileID), enabled: true))
+    @MainActor final class ReadyState { var ready = false }
+    let readyState = ReadyState()
+    var executions = 0
+    let engine = RoutineEngine(
+      store: store, eventBus: bus, tickSeconds: 30,
+      readyCheck: { _ in readyState.ready },
+      executor: { _, _ in
+        executions += 1
+        return botNodeID
+      },
+      resultProvider: { _ in "Morning brief done" },
+      deliveryHandler: { _, _, _ in })
+    engine.start()
+    defer { engine.stop() }
+
+    let first = try await engine.fire(routine)
+    #expect(first == .skipped(reason: "agent busy"))
+    #expect(executions == 0)
+
+    // Bot finishes its interactive chat turn; queued routine should drain automatically.
+    readyState.ready = true
+    bus.publish(OttoEvent(type: .agentRunCompleted, nodeID: botNodeID))
+    for _ in 0..<40 where executions == 0 {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(executions == 1)
   }
 
   @MainActor @Test func completionRecordsSilentAndDeliveryOutcomes() async throws {

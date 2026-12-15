@@ -23,6 +23,8 @@ struct OttoComposerTextView: NSViewRepresentable {
   var onMoveSelection: ((Int) -> Bool)? = nil
   var onPasteImage: (() -> Bool)? = nil
   var onPasteLargeText: (() -> Bool)? = nil
+  var onDropImageURLs: (([URL]) -> Bool)? = nil
+  var onDropImage: ((NSImage) -> Bool)? = nil
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -173,6 +175,82 @@ final class ComposerNSTextView: NSTextView {
     pasteAsPlainText(sender)
   }
 
+  private static let supportedImageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "tiff", "webp", "heic",
+  ]
+
+  private func imageURLs(from info: any NSDraggingInfo) -> [URL] {
+    guard
+      let urls = info.draggingPasteboard.readObjects(
+        forClasses: [NSURL.self],
+        options: [.urlReadingFileURLsOnly: true]
+      ) as? [URL]
+    else { return [] }
+    return urls.filter {
+      $0.isFileURL && Self.supportedImageExtensions.contains($0.pathExtension.lowercased())
+    }
+  }
+
+  private func hasDroppedImage(in info: any NSDraggingInfo) -> Bool {
+    if !imageURLs(from: info).isEmpty { return true }
+    let pb = info.draggingPasteboard
+    if pb.canReadObject(forClasses: [NSImage.self], options: nil) { return true }
+    if pb.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil) { return true }
+    return false
+  }
+
+  override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+    if (composerCoordinator?.parent.onDropImageURLs != nil
+      || composerCoordinator?.parent.onDropImage != nil),
+      hasDroppedImage(in: sender)
+    {
+      return .copy
+    }
+    return super.draggingEntered(sender)
+  }
+
+  override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+    if (composerCoordinator?.parent.onDropImageURLs != nil
+      || composerCoordinator?.parent.onDropImage != nil),
+      hasDroppedImage(in: sender)
+    {
+      return true
+    }
+    return super.prepareForDragOperation(sender)
+  }
+
+  override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+    let urls = imageURLs(from: sender)
+    if !urls.isEmpty, let handler = composerCoordinator?.parent.onDropImageURLs, handler(urls) {
+      return true
+    }
+    let pb = sender.draggingPasteboard
+    if let onDropImage = composerCoordinator?.parent.onDropImage,
+      let image = NSImage(pasteboard: pb),
+      onDropImage(image)
+    {
+      return true
+    }
+    if let receivers = pb.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil)
+      as? [NSFilePromiseReceiver], !receivers.isEmpty,
+      let onDropURLs = composerCoordinator?.parent.onDropImageURLs
+    {
+      let tempDir = FileManager.default.temporaryDirectory
+        .appending(path: "otto-promised-drops", directoryHint: .isDirectory)
+      try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+      let queue = OperationQueue()
+      for receiver in receivers {
+        receiver.receivePromisedFiles(atDestination: tempDir, options: [:], operationQueue: queue) {
+          url, error in
+          guard error == nil else { return }
+          Task { @MainActor in _ = onDropURLs([url]) }
+        }
+      }
+      return true
+    }
+    return super.performDragOperation(sender)
+  }
+
   override func becomeFirstResponder() -> Bool {
     let result = super.becomeFirstResponder()
     if result { composerCoordinator?.parent.onFocusChange?(true) }
@@ -243,6 +321,13 @@ final class ComposerScrollContainerView: NSView {
     tv.autoresizingMask = [.width]
     tv.textContainerInset = NSSize(width: 0, height: 2)
     tv.textContainer?.lineFragmentPadding = 0
+    var dragTypes: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff]
+    dragTypes.append(
+      contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map {
+        NSPasteboard.PasteboardType($0)
+      }
+    )
+    tv.registerForDraggedTypes(dragTypes)
     tv.textContainer?.widthTracksTextView = true
     tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
 

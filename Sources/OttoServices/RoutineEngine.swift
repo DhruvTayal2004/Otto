@@ -116,7 +116,12 @@ public final class RoutineEngine {
   private var scheduledTrigger: [UUID: RoutineTrigger] = [:]
   private var activeByRoutine: [UUID: ActiveRun] = [:]
   private var routinesByAgent: [UUID: Set<UUID>] = [:]
-  private var queuedLatest: [UUID: RoutineFirePayload] = [:]
+  private struct QueuedRun {
+    var payload: RoutineFirePayload
+    var ignoreEnabled: Bool
+  }
+
+  private var queuedLatest: [UUID: QueuedRun] = [:]
   private var seenKeys: [String: Date] = [:]
 
   public init(
@@ -221,9 +226,13 @@ public final class RoutineEngine {
     }
     let targetIsReady = await readyCheck(routine)
     if activeByRoutine[routine.id] != nil || !targetIsReady {
-      if routine.concurrency == .queueLatest { queuedLatest[routine.id] = payload }
-      try recordSkip(routine, payload: payload, reason: "overlap")
-      return .skipped(reason: "overlap")
+      let isOverlap = activeByRoutine[routine.id] != nil
+      let reason = isOverlap ? "overlap" : "agent busy"
+      if routine.concurrency == .queueLatest || !isOverlap {
+        queuedLatest[routine.id] = QueuedRun(payload: payload, ignoreEnabled: ignoreEnabled)
+      }
+      try recordSkip(routine, payload: payload, reason: reason)
+      return .skipped(reason: reason)
     }
 
     // A run that cannot do its job at its access level would only park on an approval nobody
@@ -506,15 +515,32 @@ public final class RoutineEngine {
       guard firesSchedules else { continue }
       _ = try? await fire(routine, collapsedMissedRuns: collapsed)
     }
+    await drainQueuedRuns()
+  }
+
+  private func drainQueuedRuns() async {
+    for routineID in Array(queuedLatest.keys) {
+      guard activeByRoutine[routineID] == nil,
+        let routine = store.routine(id: routineID)
+      else { continue }
+      guard await readyCheck(routine) else { continue }
+      guard let queued = queuedLatest.removeValue(forKey: routineID) else { continue }
+      _ = try? await fire(
+        routine, payload: queued.payload, ignoreEnabled: queued.ignoreEnabled)
+    }
   }
 
   private func receive(_ event: OttoEvent) async {
     if event.type == .agentRunCompleted || event.type == .agentRunFailed,
-      let nodeID = event.nodeID, let routineIDs = routinesByAgent[nodeID]
+      let nodeID = event.nodeID
     {
-      for routineID in routineIDs {
-        await complete(routineID: routineID, nodeID: nodeID, failed: event.type == .agentRunFailed)
+      if let routineIDs = routinesByAgent[nodeID] {
+        for routineID in routineIDs {
+          await complete(
+            routineID: routineID, nodeID: nodeID, failed: event.type == .agentRunFailed)
+        }
       }
+      await drainQueuedRuns()
     }
     for routine in store.routines where routine.enabled {
       guard case .agentEvent(let types, let requiredNodeID) = routine.trigger,
@@ -604,7 +630,8 @@ public final class RoutineEngine {
     if let queued = queuedLatest.removeValue(forKey: routineID),
       let routine = store.routine(id: routineID)
     {
-      _ = try? await fire(routine, payload: queued)
+      _ = try? await fire(
+        routine, payload: queued.payload, ignoreEnabled: queued.ignoreEnabled)
     }
   }
 

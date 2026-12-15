@@ -210,6 +210,21 @@ struct TeamComposerView: View {
           onPasteImage: {
             attachImagesFromPasteboard()
             return true
+          },
+          onDropImageURLs: { urls in
+            attachmentError = nil
+            for url in urls { attachImageURL(url) }
+            return !urls.isEmpty
+          },
+          onDropImage: { image in
+            attachmentError = nil
+            do {
+              pendingImages.append(try imageStore.saveImage(image))
+              return true
+            } catch {
+              attachmentError = error.localizedDescription
+              return false
+            }
           }
         )
         .onChange(of: draft) { _, text in
@@ -244,15 +259,23 @@ struct TeamComposerView: View {
             isDropTargeted ? palette.signal.opacity(0.75) : palette.paper.opacity(0.1),
             lineWidth: isDropTargeted ? 1.5 : 1)
       )
-      .dropDestination(for: URL.self) { urls, _ in
-        let exts: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "webp", "heic"]
-        let images = urls.filter { $0.isFileURL && exts.contains($0.pathExtension.lowercased()) }
-        guard !images.isEmpty else { return false }
-        attachmentError = nil
-        for url in images { attachImageURL(url) }
-        return true
-      } isTargeted: { targeted in
-        if isDropTargeted != targeted { isDropTargeted = targeted }
+      .onDrop(of: ChatImageAttachmentStore.dropContentTypes, isTargeted: $isDropTargeted) {
+        providers in
+        ChatImageAttachmentStore.acceptDrop(
+          providers: providers,
+          onURL: { url in
+            attachmentError = nil
+            attachImageURL(url)
+          },
+          onImage: { image in
+            attachmentError = nil
+            do {
+              pendingImages.append(try imageStore.saveImage(image))
+            } catch {
+              attachmentError = error.localizedDescription
+            }
+          }
+        )
       }
       if let teamError {
         Text(teamError)

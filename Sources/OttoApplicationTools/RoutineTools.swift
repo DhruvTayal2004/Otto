@@ -10,6 +10,17 @@ public struct RoutineGetInput: Codable, Sendable {
 public struct RoutineMutationInput: Codable, Sendable {
   public var routine: Routine
   public init(routine: Routine) { self.routine = routine }
+
+  private enum CodingKeys: String, CodingKey { case routine }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    if container.contains(.routine) {
+      self.routine = try container.decode(Routine.self, forKey: .routine)
+    } else {
+      self.routine = try Routine(from: decoder)
+    }
+  }
 }
 public struct RoutineDeleteInput: Codable, Sendable {
   public var id: UUID
@@ -115,7 +126,23 @@ public struct RoutineInstructionsOutput: Codable, Sendable, Equatable {
 }
 
 private let routineSchema = JSONValue.objectSchema(
-  properties: ["routine": .objectSchema(additionalProperties: true)], required: ["routine"])
+  properties: [
+    "routine": .objectSchema(
+      properties: [
+        "id": .stringSchema(description: "Routine UUID (optional on create)"),
+        "name": .stringSchema(description: "Short human-readable routine name"),
+        "instruction": .stringSchema(description: "Instruction sent to the target agent"),
+        "trigger": .objectSchema(additionalProperties: true),
+        "target": .objectSchema(additionalProperties: true),
+        "enabled": .booleanSchema(description: "Whether the routine is active"),
+        "delivery": .objectSchema(additionalProperties: true),
+        "concurrency": .stringSchema(description: "skip or queueLatest"),
+        "permissionMode": .stringSchema(
+          description: "readOnly, workspaceWrite, or unrestricted"),
+      ],
+      additionalProperties: true)
+  ],
+  additionalProperties: true)
 private let routineIDSchema = JSONValue.objectSchema(
   properties: ["id": .stringSchema(description: "Routine UUID")], required: ["id"])
 

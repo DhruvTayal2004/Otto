@@ -152,6 +152,47 @@ public enum AgentProvider: String, Codable, CaseIterable, Sendable {
   /// AGENTS.md). Cursor and Pi launch pre-approved, and Kimi, Cursor, Pi, Grok and Antigravity write
   /// their Otto MCP config into the folder they start in; Otto Harness reads no repository setup.
   public var startsInProjectFolder: Bool { self == .claudeCode || self == .codex }
+
+  /// Names people and assistants use that differ from the stored raw value. The UI calls the
+  /// `OpenAI API` runtime "Otto Harness", so a tool call naming it that way must still resolve.
+  static let aliases: [String: AgentProvider] = [
+    "otto harness": .openAI, "otto": .openAI, "openai": .openAI,
+    "claude": .claudeCode, "claudecode": .claudeCode, "opencode": .openCode,
+  ]
+
+  /// The names `agent.spawn` accepts, for tool descriptions and error messages.
+  public static let acceptedNames: String =
+    "Claude Code, Codex, Otto Harness (also \"OpenAI API\"), Cursor, Grok, Hermes, Kimi, "
+    + "OpenCode, Pi, Antigravity, or Shell"
+
+  /// Resolves a raw value, display name or alias, ignoring case and surrounding spaces.
+  public init?(name: String) {
+    let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if let match = Self.allCases.first(where: { $0.rawValue.lowercased() == key }) {
+      self = match
+    } else if let alias = Self.aliases[key] {
+      self = alias
+    } else {
+      return nil
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let name = try decoder.singleValueContainer().decode(String.self)
+    guard let provider = AgentProvider(name: name) else {
+      throw UnknownAgentProviderError(name: name)
+    }
+    self = provider
+  }
+}
+
+/// Thrown when a provider name matches no harness, so tool callers see the valid names instead
+/// of Foundation's generic "isn't in the correct format".
+public struct UnknownAgentProviderError: LocalizedError, Sendable {
+  public let name: String
+  public var errorDescription: String? {
+    "Unknown provider \"\(name)\". Use one of: \(AgentProvider.acceptedNames)."
+  }
 }
 
 /// How a provider should structure work inside one Otto agent node. Otto remains the owner of

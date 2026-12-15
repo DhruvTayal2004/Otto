@@ -248,7 +248,7 @@ public actor ToolRegistry {
         do {
           decoded = try input.decode(T.Input.self)
         } catch {
-          throw ToolRegistryError.invalidInput(error.localizedDescription)
+          throw ToolRegistryError.invalidInput(Self.describeDecodingError(error))
         }
         return try await JSONValue.encode(tool.call(decoded, context: context))
       }, availability: availability)
@@ -395,6 +395,36 @@ public actor ToolRegistry {
     let components = started.duration(to: .now).components
     return Double(components.seconds) * 1_000 + Double(components.attoseconds)
       / 1_000_000_000_000_000
+  }
+
+  private static func describeDecodingError(_ error: Error) -> String {
+    guard let decodingError = error as? DecodingError else {
+      return error.localizedDescription
+    }
+    func pathString(_ codingPath: [any CodingKey], appending key: (any CodingKey)? = nil) -> String
+    {
+      var parts = codingPath.map(\.stringValue)
+      if let key { parts.append(key.stringValue) }
+      return parts.isEmpty ? "input" : parts.joined(separator: ".")
+    }
+    switch decodingError {
+    case .keyNotFound(let key, let context):
+      return "Missing required field '\(pathString(context.codingPath, appending: key))'."
+    case .valueNotFound(let type, let context):
+      return
+        "Missing value for field '\(pathString(context.codingPath))' (expected \(type))."
+    case .typeMismatch(let type, let context):
+      return
+        "Invalid type for field '\(pathString(context.codingPath))' (expected \(type))."
+    case .dataCorrupted(let context):
+      let path = pathString(context.codingPath)
+      if context.debugDescription.isEmpty {
+        return "Invalid data for field '\(path)'."
+      }
+      return "Invalid data for field '\(path)': \(context.debugDescription)"
+    @unknown default:
+      return error.localizedDescription
+    }
   }
 
   private static func requiredInteractionPrivilege(

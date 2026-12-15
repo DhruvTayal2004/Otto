@@ -587,8 +587,12 @@ struct AutomationsView: View {
             ? OttoStatusToast(
               kind: .info, title: "Already running",
               detail: "“\(routine.name)” will report back when it finishes.")
-            : OttoStatusToast(
-              kind: .error, title: "Didn’t run", detail: output.reason ?? "Unknown reason.")
+            : output.reason == "agent busy"
+              ? OttoStatusToast(
+                kind: .info, title: "Queued",
+                detail: "The bot is busy. “\(routine.name)” will run once it finishes.")
+              : OttoStatusToast(
+                kind: .error, title: "Didn’t run", detail: output.reason ?? "Unknown reason.")
       } catch {
         status = OttoStatusToast(
           kind: .error, title: "Couldn’t run", detail: error.localizedDescription)

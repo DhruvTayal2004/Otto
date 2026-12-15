@@ -401,6 +401,31 @@ extension ApplicationServices {
     }
   }
 
+  func isRoutineTargetReady(_ routine: Routine) async -> Bool {
+    let targetNodeID: UUID?
+    switch routine.target {
+    case .existingAgent(let nodeID):
+      targetNodeID = nodeID
+    case .spawnProfile(let profileID):
+      if let channel = botChannels.canonicalChannel(for: profileID),
+        let nodeID = channel.nodeID,
+        store.snapshot.canvases.contains(where: { canvas in
+          canvas.nodes.contains { $0.id == nodeID }
+        })
+      {
+        targetNodeID = nodeID
+      } else {
+        targetNodeID = nil
+      }
+    case .spawnProvider:
+      targetNodeID = nil
+    }
+    guard let targetNodeID,
+      let snapshot = try? await supervisor.snapshot(agentID: targetNodeID)
+    else { return true }
+    return [.idle, .done, .interrupted, .stopped, .failed].contains(snapshot.state)
+  }
+
   private func agentIsWorking(_ nodeID: UUID) -> Bool {
     guard let state = fleet[nodeID]?.state else { return false }
     return ![.idle, .done, .interrupted, .stopped, .failed].contains(state)

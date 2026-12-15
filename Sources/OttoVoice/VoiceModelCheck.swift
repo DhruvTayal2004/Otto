@@ -1,4 +1,5 @@
 import Foundation
+import OttoModels
 import OttoTools
 
 /// Stops voice starting a session on a model that does not exist.
@@ -16,6 +17,7 @@ public enum VoiceModelCheck {
       !asked.isEmpty,
       let known = context?.models?.first(where: {
         $0.harness.caseInsensitiveCompare(harness) == .orderedSame
+          || AgentProvider(name: $0.harness).map { $0 == AgentProvider(name: harness) } == true
       })?.models, !known.isEmpty
     else { return spawnArguments }
     if known.contains(where: { $0.id == asked }) { return spawnArguments }

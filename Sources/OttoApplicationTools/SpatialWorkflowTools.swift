@@ -176,6 +176,7 @@ public struct BrowserOpenTool: OttoTool {
   {
     let url = try validatedURL(input.url)
     await gate.acquire()
+    let mutation: BrowserStoreOpenMutation
     do {
       let reusesBrowser =
         context.source == .agent || context.source == .voice || context.source == .automation
@@ -188,7 +189,7 @@ public struct BrowserOpenTool: OttoTool {
       } else {
         target = .newNode(at: point)
       }
-      let mutation = try await openBrowserInStore(
+      mutation = try await openBrowserInStore(
         url: url, target: target, store: store, context: context)
       _ = await runtime.synchronize(
         nodeID: mutation.node.id,
@@ -202,11 +203,12 @@ public struct BrowserOpenTool: OttoTool {
           AgentBrowserOpenRequest(agentID: agentID, browserID: mutation.node.id))
       }
       await gate.release()
-      return NodeCreateOutput(node: mutation.node, message: mutation.message)
     } catch {
       await gate.release()
       throw error
     }
+    try await runtime.warmRenderer(nodeID: mutation.node.id)
+    return NodeCreateOutput(node: mutation.node, message: mutation.message)
   }
 }
 
@@ -247,6 +249,8 @@ public struct BrowserOpenTabTool: OttoTool {
   {
     let url = try validatedURL(input.url)
     await gate.acquire()
+    let mutation: BrowserStoreOpenMutation
+    let state: BrowserRuntimeState
     do {
       let target: BrowserStoreOpenTarget
       if input.nodeID == nil, context.source == .agent, let agentID = context.sourceNodeID {
@@ -254,13 +258,13 @@ public struct BrowserOpenTabTool: OttoTool {
       } else {
         target = .existing(input.nodeID)
       }
-      let mutation = try await openBrowserInStore(
+      mutation = try await openBrowserInStore(
         url: url,
         target: target,
         store: store,
         context: context
       )
-      let state = await runtime.synchronize(
+      state = await runtime.synchronize(
         nodeID: mutation.node.id,
         session: mutation.session,
         navigatingTabID: mutation.openedTab.id
@@ -272,11 +276,12 @@ public struct BrowserOpenTabTool: OttoTool {
           AgentBrowserOpenRequest(agentID: agentID, browserID: mutation.node.id))
       }
       await gate.release()
-      return state
     } catch {
       await gate.release()
       throw error
     }
+    try await runtime.warmRenderer(nodeID: mutation.node.id)
+    return await runtime.state(nodeID: mutation.node.id) ?? state
   }
 }
 
@@ -1261,6 +1266,11 @@ private func openBrowserInStore(
       canvas.nodes.contains(where: { $0.id == selected && $0.kind == .browser })
     {
       return selected
+    }
+    if let shared = canvas.nodes.last(where: {
+      $0.kind == .browser && $0.browserOwnerAgentID == nil
+    }) {
+      return shared.id
     }
     return canvas.nodes.last(where: { $0.kind == .browser })?.id
   }

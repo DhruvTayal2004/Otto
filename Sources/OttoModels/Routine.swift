@@ -85,6 +85,58 @@ public struct Routine: Codable, Identifiable, Sendable, Equatable {
     self.afterApproval = afterApproval
   }
 
+  private enum CodingKeys: String, CodingKey {
+    case id, name, instruction, trigger, target, enabled, concurrency, permissionMode,
+      toolAllowlist, delivery, quietWhenUnchanged, timeZoneIdentifier, revision, createdAt,
+      updatedAt, lastFiredAt, fireCount, lastError, suspendedByProfileArchive, accountID,
+      runAfter, model, advanced, reviewOnHome, afterApproval, lastSuccessfulRunAt,
+      consecutiveFailures, stalledReason
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    name = try container.decode(String.self, forKey: .name)
+    instruction = try container.decode(String.self, forKey: .instruction)
+    runAfter = try container.decodeIfPresent(RoutineChainLink.self, forKey: .runAfter)
+    if let decodedTrigger = try container.decodeIfPresent(RoutineTrigger.self, forKey: .trigger) {
+      trigger = decodedTrigger
+    } else if runAfter != nil {
+      trigger = Self.chainedTrigger
+    } else {
+      trigger = try container.decode(RoutineTrigger.self, forKey: .trigger)
+    }
+    target = try container.decode(RoutineTarget.self, forKey: .target)
+    enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    concurrency =
+      try container.decodeIfPresent(ConcurrencyPolicy.self, forKey: .concurrency) ?? .skip
+    permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
+    toolAllowlist = try container.decodeIfPresent([String].self, forKey: .toolAllowlist)
+    delivery = try container.decodeIfPresent(RoutineDelivery.self, forKey: .delivery) ?? .canvas
+    quietWhenUnchanged =
+      try container.decodeIfPresent(Bool.self, forKey: .quietWhenUnchanged) ?? false
+    timeZoneIdentifier =
+      try container.decodeIfPresent(String.self, forKey: .timeZoneIdentifier)
+      ?? TimeZone.current.identifier
+    revision = try container.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+    let now = Date.now
+    createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? now
+    updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? now
+    lastFiredAt = try container.decodeIfPresent(Date.self, forKey: .lastFiredAt)
+    fireCount = try container.decodeIfPresent(Int.self, forKey: .fireCount) ?? 0
+    lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+    suspendedByProfileArchive = try container.decodeIfPresent(
+      Bool.self, forKey: .suspendedByProfileArchive)
+    accountID = try container.decodeIfPresent(UUID.self, forKey: .accountID)
+    model = try container.decodeIfPresent(String.self, forKey: .model)
+    advanced = try container.decodeIfPresent(Bool.self, forKey: .advanced)
+    reviewOnHome = try container.decodeIfPresent(Bool.self, forKey: .reviewOnHome)
+    afterApproval = try container.decodeIfPresent(String.self, forKey: .afterApproval)
+    lastSuccessfulRunAt = try container.decodeIfPresent(Date.self, forKey: .lastSuccessfulRunAt)
+    consecutiveFailures = try container.decodeIfPresent(Int.self, forKey: .consecutiveFailures)
+    stalledReason = try container.decodeIfPresent(String.self, forKey: .stalledReason)
+  }
+
   /// The trigger every chained step stores. No event bus event has this type, so the step
   /// never fires on its own, including in Otto versions that predate `runAfter`.
   public static let chainedTrigger = RoutineTrigger.agentEvent(

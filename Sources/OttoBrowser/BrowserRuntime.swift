@@ -107,6 +107,12 @@ public actor BrowserRuntime {
     prepareRenderer = prepare
   }
 
+  /// Triggers the configured renderer preparation for `nodeID` so newly opened pages begin
+  /// loading immediately instead of waiting for a SwiftUI view mount.
+  public func warmRenderer(nodeID: UUID) async throws {
+    try await ensureRenderer(nodeID: nodeID)
+  }
+
   private func ensureRenderer(nodeID: UUID) async throws {
     guard let state = states[nodeID] else { throw BrowserRuntimeError.unknownNode(nodeID) }
     try await prepareRenderer?(state)
@@ -638,6 +644,7 @@ public enum BrowserRuntimeError: Error, LocalizedError, Equatable, Sendable {
   case stalePageSnapshot
   case pageElementNotFound(String)
   case pageElementAmbiguous(String)
+  case navigationFailed(String)
 
   public var errorDescription: String? {
     switch self {
@@ -655,6 +662,8 @@ public enum BrowserRuntimeError: Error, LocalizedError, Equatable, Sendable {
       "Page element \(id) is no longer available; inspect the page again"
     case .pageElementAmbiguous(let name):
       "More than one page element is named \(name); inspect the page and use its element ID"
+    case .navigationFailed(let reason):
+      "Page failed to load: \(reason)"
     }
   }
 }

@@ -476,6 +476,18 @@ struct ProviderOutputParserTests {
     #expect(parser.finish().isEmpty)
   }
 
+  @Test("An OpenCode 2.x provider error shows the provider's own message, not a generic one")
+  func openCodeProviderQuotaError() {
+    var parser = OpenCodeOutputParser()
+    let message = "This request requires more credits, or fewer max_tokens."
+    let events = parser.ingest(
+      line:
+        #"{"type":"error","sessionID":"ses_1","error":{"type":"provider.quota","status":402,"message":"\#(message)"}}"#
+    )
+    #expect(events.contains(.diagnostic(message)))
+    #expect(events.contains(.state(.failed, confidence: 0.99)))
+  }
+
   @Test("An OpenCode turn with no assistant text fails rather than reporting an empty answer")
   func openCodeSilentTurn() {
     var parser = OpenCodeOutputParser()

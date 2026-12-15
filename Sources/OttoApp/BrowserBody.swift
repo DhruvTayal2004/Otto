@@ -110,7 +110,7 @@ struct BrowserBody: View {
         appendBrowserActivity(initial.lastActivity)
         if isLocalBrowserURL(initialURL) { agentRailVisible = true }
         if !importOnboardingCompleted {
-          await prepareImport()
+          Task { await prepareImport() }
         }
         for await update in await runtime.updates(nodeID: node.id) {
           guard !Task.isCancelled else { break }
@@ -794,6 +794,13 @@ internal enum BrowserRendererPool {
       // Handler registration and the initial navigation run asynchronously on WebKit.
       for _ in 0..<200 {
         try Task.checkCancellation()
+        if let latest = await runtime.state(nodeID: state.nodeID),
+          latest.revision == state.revision,
+          let errorMessage = latest.errorMessage,
+          !errorMessage.isEmpty
+        {
+          throw BrowserRuntimeError.navigationFailed(errorMessage)
+        }
         if entry.webView.url != nil, !entry.webView.isLoading { return }
         try await Task.sleep(for: .milliseconds(50))
       }

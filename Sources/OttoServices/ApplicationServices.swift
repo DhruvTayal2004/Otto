@@ -32,6 +32,8 @@ public struct BotRosterEntry: Identifiable, Equatable, Sendable {
   public var needsYou: Bool
   public var avatarState: BotAvatarState
   public var preview: String
+  /// Number of delegated tickets this bot created for teammates that are currently in progress.
+  public var activeDelegationCount: Int
 
   public init(
     profile: AgentProfile,
@@ -41,7 +43,8 @@ public struct BotRosterEntry: Identifiable, Equatable, Sendable {
     presence: BotPresence = .idle,
     needsYou: Bool = false,
     avatarState: BotAvatarState = .idle,
-    preview: String = ""
+    preview: String = "",
+    activeDelegationCount: Int = 0
   ) {
     self.profile = profile
     self.appearance = appearance
@@ -51,6 +54,7 @@ public struct BotRosterEntry: Identifiable, Equatable, Sendable {
     self.needsYou = needsYou
     self.avatarState = avatarState
     self.preview = preview
+    self.activeDelegationCount = activeDelegationCount
   }
 }
 
@@ -582,11 +586,8 @@ public final class ApplicationServices: ObservableObject {
       tickSeconds: 30,
       scheduleGate: RoutineSchedulerLock(workspacePath: workspacePath).gate,
       readyCheck: { [weak self] routine in
-        guard case .existingAgent(let nodeID) = routine.target else { return true }
-        guard let snapshot = try? await self?.supervisor.snapshot(agentID: nodeID) else {
-          return true
-        }
-        return [.idle, .done, .interrupted, .stopped, .failed].contains(snapshot.state)
+        guard let self else { return true }
+        return await self.isRoutineTargetReady(routine)
       },
       executor: { [weak self] routine, prompt in
         guard let self else {
@@ -1738,18 +1739,41 @@ public final class ApplicationServices: ObservableObject {
         guard let execID = ticket.activeExecutionNodeID else { return ticket.dispatchedAt != nil }
         let state = fleetStore.snapshot(for: execID)?.state
         if state == .working || state == .starting { return true }
-        return ticket.dispatchedAt != nil && state != .failed && state != .stopped && state != .interrupted
+        return ticket.dispatchedAt != nil && state != .failed && state != .stopped
+          && state != .interrupted
       }
       let canonicalLifecycle = nodeID.flatMap { fleetStore.snapshot(for: $0)?.state }
       let effectiveLifecycle: AgentLifecycleState? = {
-        if activeTicketWorking && canonicalLifecycle != .working && canonicalLifecycle != .starting {
+        if activeTicketWorking && canonicalLifecycle != .working && canonicalLifecycle != .starting
+        {
           return .working
         }
         return canonicalLifecycle
       }()
+      let delegatedActiveTickets = tickets.all.filter { ticket in
+        guard ticket.status == .doing,
+          ticket.creator == .bot(profile.id) || ticket.reviewer == .bot(profile.id),
+          let assigneeID = ticket.assigneeProfileID,
+          assigneeID != profile.id,
+          let execID = ticket.activeExecutionNodeID
+        else { return false }
+        let state = fleetStore.snapshot(for: execID)?.state
+        return state == .working || state == .starting
+      }
+      let isDirectlyWorking =
+        activeTicketWorking || canonicalLifecycle == .working || canonicalLifecycle == .starting
       let preview: String
       if let activeTicket = activeTickets.first, activeTicketWorking {
         preview = "Working on \(activeTicket.label) · \(activeTicket.title)"
+      } else if !isDirectlyWorking, !delegatedActiveTickets.isEmpty {
+        if delegatedActiveTickets.count == 1, let delegated = delegatedActiveTickets.first {
+          let workerName =
+            delegated.assigneeProfileID.flatMap { agentProfiles.profile(id: $0)?.name }
+            ?? "teammate"
+          preview = "Waiting on \(workerName) · \(delegated.label)"
+        } else {
+          preview = "Tracking \(delegatedActiveTickets.count) delegated tasks"
+        }
       } else if let snapshot = nodeID.flatMap({ fleetStore.snapshot(for: $0) }) {
         if let result = snapshot.result?.trimmingCharacters(in: .whitespacesAndNewlines),
           !result.isEmpty
@@ -1775,7 +1799,8 @@ public final class ApplicationServices: ObservableObject {
           hasRuntimeIdentity: nodeID != nil || !activeTicketNodeIDs.isEmpty,
           needsYou: needsYou
         ),
-        preview: preview
+        preview: preview,
+        activeDelegationCount: delegatedActiveTickets.count
       )
     }
   }
@@ -2220,7 +2245,7 @@ public final class ApplicationServices: ObservableObject {
       snapshot.attentionReason = nil
       snapshot.childRuns = []
       fleetStore.update(snapshot)
-    persistAgentTranscript(snapshot)
+      persistAgentTranscript(snapshot)
     }
     runHistory[nodeID] = nil
     turnChanges[nodeID] = nil

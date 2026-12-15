@@ -352,11 +352,13 @@ extension ApplicationServices {
           <<<end>>>
           """,
         hidden: """
-          Check the work against its brief:
+          Critically review the work against its brief as a second brain — don't rubber-stamp it:
           \(ticket.brief)
-          If it clearly meets the brief, call ticket.review with ticket "\(ticket.label)" and \
-          decision "approve"; if it clearly misses, "send_back" with exactly what to fix. If \
-          you are not sure, leave it for the person and end your turn.
+          Challenge assumptions, look for gaps or weak reasoning, and weigh whether you'd put your \
+          own name on it. If it meets a high bar, call ticket.review with ticket "\(ticket.label)" \
+          and decision "approve", then share both the result and your own strategic take with the \
+          person; if it misses or is mediocre, "send_back" with specific fixes. If you are not \
+          sure, leave it for the person and end your turn.
           """,
         target: .botChat(preferredNodeID: preferredReturnNodeID(for: creatorID, ticket: ticket)))
       return ticket
@@ -385,10 +387,15 @@ extension ApplicationServices {
           <<<end>>>\(checked)
           """,
         hidden: """
-          You are the reviewer of Otto ticket \(ticket.label). Check the work against its brief:
+          You are the reviewer of Otto ticket \(ticket.label). Critically review the work against \
+          its brief as a second brain — do not rubber-stamp it:
           \(ticket.brief)
-          Then call ticket.review with ticket "\(ticket.label)" and decision "approve", or \
-          "send_back" with a note saying exactly what to fix. Do not do the work yourself.
+          Stress-test the reasoning, check for blind spots, edge cases, or missing detail, and \
+          bring your own model's perspective. Call ticket.review with ticket "\(ticket.label)" and \
+          decision "send_back" with specific, actionable fixes if it can be meaningfully stronger, \
+          or "approve" if it genuinely meets the bar. Do not do the work yourself. When reporting \
+          an approved result to the person, add your own judgment, caveats, or recommendation \
+          rather than just forwarding the worker's output.
           """,
         target: .botChat(preferredNodeID: preferredReturnNodeID(for: reviewerID, ticket: ticket)))
     } catch {

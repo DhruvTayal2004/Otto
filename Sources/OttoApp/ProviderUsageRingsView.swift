@@ -124,10 +124,14 @@ final class ProviderLiveUsageStore: ObservableObject {
     else { return nil }
 
     var windows: [ProviderUsageWindow] = []
-    if let weekly = parseClaudeWindow(json["seven_day"] as? [String: Any], id: "claude-weekly", label: "Weekly") {
+    if let weekly = parseClaudeWindow(
+      json["seven_day"] as? [String: Any], id: "claude-weekly", label: "Weekly")
+    {
       windows.append(weekly)
     }
-    if let fiveHour = parseClaudeWindow(json["five_hour"] as? [String: Any], id: "claude-5h", label: "5-hour") {
+    if let fiveHour = parseClaudeWindow(
+      json["five_hour"] as? [String: Any], id: "claude-5h", label: "5-hour")
+    {
       windows.append(fiveHour)
     }
     return windows
@@ -148,7 +152,8 @@ final class ProviderLiveUsageStore: ObservableObject {
     guard let utilization else { return nil }
     let remaining = max(0, min(1, (100.0 - utilization) / 100.0))
     let resetsAt = (dict["resets_at"] as? String).flatMap(parseISO8601)
-    return ProviderUsageWindow(id: id, label: label, remainingFraction: remaining, resetsAt: resetsAt)
+    return ProviderUsageWindow(
+      id: id, label: label, remainingFraction: remaining, resetsAt: resetsAt)
   }
 
   private nonisolated static func readClaudeAccessTokens() -> [String] {
@@ -216,10 +221,15 @@ final class ProviderLiveUsageStore: ObservableObject {
     else { return [] }
 
     var windows: [ProviderUsageWindow] = []
-    if let secondary = parseCodexWindow(rateLimit["secondary_window"] as? [String: Any], fallbackID: "codex-weekly", fallbackLabel: "Weekly") {
+    if let secondary = parseCodexWindow(
+      rateLimit["secondary_window"] as? [String: Any], fallbackID: "codex-weekly",
+      fallbackLabel: "Weekly")
+    {
       windows.append(secondary)
     }
-    if let primary = parseCodexWindow(rateLimit["primary_window"] as? [String: Any], fallbackID: "codex-5h", fallbackLabel: "5-hour") {
+    if let primary = parseCodexWindow(
+      rateLimit["primary_window"] as? [String: Any], fallbackID: "codex-5h", fallbackLabel: "5-hour"
+    ) {
       windows.append(primary)
     }
     return windows
@@ -258,7 +268,8 @@ final class ProviderLiveUsageStore: ObservableObject {
     } else {
       label = fallbackLabel
     }
-    return ProviderUsageWindow(id: fallbackID, label: label, remainingFraction: remaining, resetsAt: resetsAt)
+    return ProviderUsageWindow(
+      id: fallbackID, label: label, remainingFraction: remaining, resetsAt: resetsAt)
   }
 
   // MARK: Antigravity Usage (`agy usage --json`)
@@ -284,7 +295,8 @@ final class ProviderLiveUsageStore: ObservableObject {
       for bucket in buckets {
         if (bucket["disabled"] as? Bool) == true { continue }
         guard let frac = bucket["remaining_fraction"] as? Double else { continue }
-        let label = (bucket["window"] as? String)?.capitalized
+        let label =
+          (bucket["window"] as? String)?.capitalized
           ?? (group["name"] as? String) ?? "Quota"
         let resetsAt = (bucket["reset_time"] as? String).flatMap(parseISO8601)
         windows.append(
@@ -420,14 +432,20 @@ struct ProviderUsageRingsStrip: View {
       .claudeCode, .codex, .antigravity, .pi, .cursor, .openCode, .grok, .kimi, .hermes,
     ]
     let fromProfiles = Set(services.agentProfiles.activeProfiles.map(\.provider))
-    let fromLimits = Set(limits.notices.values.map(\.limit.provider))
+    let now = Date.now
+    let fromLimits = Set(
+      limits.notices.values.compactMap { notice -> AgentProvider? in
+        if let resetsAt = notice.limit.resetsAt, resetsAt <= now { return nil }
+        return notice.limit.provider
+      }
+    )
     let known = Set(installedProviders).union(fromProfiles).union(fromLimits)
     let candidates = prioritized.filter { known.contains($0) }
     return candidates.prefix(5).map { buildSummary(for: $0) }
   }
 
   private func buildSummary(for provider: AgentProvider) -> ProviderUsageSummary {
-    let matchingNotice = limits.notices.values.first { $0.limit.provider == provider }
+    let matchingNotice = limits.activeNotice(for: provider)
     let accountName =
       matchingNotice?.accountName
       ?? (provider.supportsProviderAccounts
@@ -473,12 +491,14 @@ struct ProviderUsageRingsStrip: View {
   }
 
   private func refreshInstalledProviders(forceUsage: Bool = false) async {
+    limits.clearExpired()
     let deadline = ContinuousClock.now + .seconds(10)
     while !services.isOnline, ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(150))
     }
     if let infos = try? await services.providerAvailability() {
-      installedProviders = infos
+      installedProviders =
+        infos
         .filter { $0.installed && $0.provider != .shell }
         .map(\.provider)
     }
@@ -503,10 +523,12 @@ struct ProviderUsageRingButton: View {
           .frame(width: 32, height: 32)
 
         if let outer {
-          ringArc(fraction: outer.remainingFraction, color: outer.ringColor, diameter: 31, width: 2.4)
+          ringArc(
+            fraction: outer.remainingFraction, color: outer.ringColor, diameter: 31, width: 2.4)
         }
         if let inner {
-          ringArc(fraction: inner.remainingFraction, color: inner.ringColor, diameter: 24, width: 1.8)
+          ringArc(
+            fraction: inner.remainingFraction, color: inner.ringColor, diameter: 24, width: 1.8)
         }
 
         AgentProviderLogo(provider: summary.provider, size: 15, color: .white)
@@ -579,7 +601,9 @@ struct ProviderUsagePopoverView: View {
                 Capsule()
                   .fill(Color.white.opacity(0.14))
                 Capsule()
-                  .fill(window.remainingFraction <= 0.15 ? window.ringColor : Color.white.opacity(0.92))
+                  .fill(
+                    window.remainingFraction <= 0.15 ? window.ringColor : Color.white.opacity(0.92)
+                  )
                   .frame(width: max(4, geo.size.width * max(0, min(1, window.remainingFraction))))
               }
             }

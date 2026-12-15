@@ -113,7 +113,9 @@ struct WelcomeSuggestion: Identifiable {
     }
     let git = URL(fileURLWithPath: path).appendingPathComponent(".git").path
     let exists = FileManager.default.fileExists(atPath: git)
-    gitDirectoryCache.setObject(NSNumber(value: exists), forKey: key)
+    if exists {
+      gitDirectoryCache.setObject(NSNumber(value: true), forKey: key)
+    }
     return exists ? code : workspace
   }
 }

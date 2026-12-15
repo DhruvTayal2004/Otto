@@ -39,6 +39,53 @@ public final class ProviderUsageLimitCenter: ObservableObject {
     resumeTasks.removeValue(forKey: nodeID)?.cancel()
   }
 
+  /// Removes any cached usage-limit notice whose quota reset time has already passed.
+  public func clearExpired(now: Date = .now) {
+    let expiredIDs = notices.compactMap { nodeID, notice -> UUID? in
+      guard let resetsAt = notice.limit.resetsAt, resetsAt <= now else { return nil }
+      return nodeID
+    }
+    for nodeID in expiredIDs {
+      clear(nodeID)
+    }
+  }
+
+  /// Clears stale limit notices for a provider/account once a fresh run on it succeeds.
+  public func clearMatching(provider: AgentProvider, accountID: UUID?) {
+    let matchingIDs = notices.compactMap { nodeID, notice -> UUID? in
+      guard notice.limit.provider == provider, notice.accountID == accountID else { return nil }
+      return nodeID
+    }
+    for nodeID in matchingIDs {
+      clear(nodeID)
+    }
+  }
+
+  /// Returns an active (non-expired) usage-limit notice for `provider`, if any.
+  public func activeNotice(for provider: AgentProvider, now: Date = .now)
+    -> ProviderUsageLimitNotice?
+  {
+    notices.values.first { notice in
+      guard notice.limit.provider == provider else { return false }
+      if let resetsAt = notice.limit.resetsAt, resetsAt <= now { return false }
+      return true
+    }
+  }
+
+  func scheduleExpiry(for nodeID: UUID, at resetsAt: Date) {
+    guard resumeTasks[nodeID] == nil else { return }
+    let delay = resetsAt.timeIntervalSinceNow
+    if delay <= 0 {
+      clear(nodeID)
+      return
+    }
+    resumeTasks[nodeID] = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled, let self else { return }
+      self.clearExpired()
+    }
+  }
+
   func schedule(_ nodeID: UUID, task: Task<Void, Never>) {
     resumeTasks.removeValue(forKey: nodeID)?.cancel()
     resumeTasks[nodeID] = task
@@ -52,9 +99,17 @@ extension ApplicationServices {
   /// Called for every lifecycle change. Detects runs stopped by an account usage limit and
   /// applies the project's policy: ask (default), wait for the reset, or switch accounts.
   func handleUsageLimit(_ snapshot: AgentRuntimeSnapshot) async {
+    usageLimits.clearExpired()
     guard let text = Self.usageLimitEvidence(snapshot),
-      let limit = ProviderUsageLimit.detect(in: text, provider: snapshot.provider),
-      usageLimits.markHandled(runID: snapshot.runID ?? snapshot.id),
+      let limit = ProviderUsageLimit.detect(in: text, provider: snapshot.provider)
+    else {
+      if snapshot.state == .done {
+        let accountID = effectiveAccountID(nodeID: snapshot.id)
+        usageLimits.clearMatching(provider: snapshot.provider, accountID: accountID)
+      }
+      return
+    }
+    guard usageLimits.markHandled(runID: snapshot.runID ?? snapshot.id),
       store.snapshot.canvases.lazy.flatMap(\.nodes).contains(where: { $0.id == snapshot.id })
     else { return }
     let nodeID = snapshot.id
@@ -86,6 +141,9 @@ extension ApplicationServices {
     default:
       if prompt.isEmpty { notice.alternatives = [] }
       usageLimits.set(notice)
+      if let resetsAt = limit.resetsAt {
+        usageLimits.scheduleExpiry(for: nodeID, at: resetsAt)
+      }
     }
   }
 

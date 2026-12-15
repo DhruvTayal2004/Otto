@@ -887,6 +887,7 @@ struct PersonalHomeView: View {
     switch reason {
     case nil: nil
     case "overlap": "Already running. The results will land here when it finishes."
+    case "agent busy": "The bot is finishing another reply. The brief will run once it’s free."
     case let other?: "The brief didn’t run: \(other)."
     }
   }
@@ -1086,8 +1087,14 @@ private struct PersonalHomeComposer: View {
         focusToken: 0,
         accessibilityLabel: "Home task",
         onSubmit: send,
-        onPasteImage: { attachImagesFromPasteboard(); return true },
-        onPasteLargeText: { attachTextFromPasteboard(); return true }
+        onPasteImage: {
+          attachImagesFromPasteboard()
+          return true
+        },
+        onPasteLargeText: {
+          attachTextFromPasteboard()
+          return true
+        }
       )
       HStack(spacing: 8) {
         conversationPicker

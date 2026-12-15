@@ -285,11 +285,20 @@ struct SidebarBotRowLabel<Avatar: View>: View {
   let active: Bool
   let needsYou: Bool
   let running: Bool
+  var activeDelegationCount: Int = 0
   let avatarSize: CGFloat
   @ViewBuilder let avatar: () -> Avatar
 
   private var runningAccent: Color {
     Color(red: 0.28, green: 0.84, blue: 0.58)
+  }
+
+  private var delegatingAccent: Color {
+    Color(red: 0.96, green: 0.72, blue: 0.28)
+  }
+
+  private var isWaitingOnDelegation: Bool {
+    !needsYou && !running && activeDelegationCount > 0
   }
 
   var body: some View {
@@ -314,6 +323,12 @@ struct SidebarBotRowLabel<Avatar: View>: View {
           Circle()
             .fill(runningAccent)
             .frame(width: 8, height: 8)
+            .overlay(Circle().stroke(palette.ink, lineWidth: 1.5))
+            .offset(x: 2, y: 2)
+        } else if isWaitingOnDelegation {
+          Circle()
+            .fill(delegatingAccent)
+            .frame(width: 7, height: 7)
             .overlay(Circle().stroke(palette.ink, lineWidth: 1.5))
             .offset(x: 2, y: 2)
         }
@@ -343,6 +358,18 @@ struct SidebarBotRowLabel<Avatar: View>: View {
             ProgressView().controlSize(.mini)
               .frame(width: 14, height: 14)
               .accessibilityLabel("Working")
+          } else if isWaitingOnDelegation {
+            HStack(spacing: 2) {
+              Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 8.5, weight: .semibold))
+              Text("\(activeDelegationCount)")
+                .font(.ottoDisplay(9.5).weight(.semibold).monospacedDigit())
+            }
+            .foregroundStyle(delegatingAccent.opacity(0.92))
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1.5)
+            .background(delegatingAccent.opacity(0.14), in: Capsule())
+            .accessibilityLabel("Waiting on \(activeDelegationCount) delegated task\(activeDelegationCount == 1 ? "" : "s")")
           }
         }
         Text(preview)
@@ -350,7 +377,9 @@ struct SidebarBotRowLabel<Avatar: View>: View {
           .foregroundStyle(
             needsYou
               ? palette.cyan.opacity(0.9)
-              : (running ? runningAccent.opacity(0.92) : palette.muted)
+              : (running
+                ? runningAccent.opacity(0.92)
+                : (isWaitingOnDelegation ? delegatingAccent.opacity(0.88) : palette.muted))
           )
           .lineLimit(1)
           .truncationMode(.tail)

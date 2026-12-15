@@ -466,11 +466,20 @@ final class NotchIslandController: NSObject {
       guard let nodeID = entry.nodeID,
         let snapshot = services.fleetStore.snapshot(for: nodeID)
       else {
-        if entry.avatarState == .working {
+        // Only treat a bot without a canonical snapshot as working if it has a live
+        // isolated ticket execution node genuinely in `.working` or `.starting`.
+        let liveTicketSnapshot = services.tickets.all
+          .filter { $0.status == .doing && $0.assigneeProfileID == profile.id }
+          .compactMap(\.activeExecutionNodeID)
+          .compactMap { services.fleetStore.snapshot(for: $0) }
+          .first { $0.state == .working || $0.state == .starting }
+        if let liveTicketSnapshot {
+          let status =
+            liveTicketSnapshot.liveText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
           workingAgents.append(
             NotchIslandWorkingAgent(
               id: profile.id, name: profile.name, colorHex: colorHex,
-              accessory: accessory, statusText: nil))
+              accessory: accessory, statusText: status))
         }
         continue
       }
@@ -597,11 +606,24 @@ final class NotchIslandController: NSObject {
       shouldExpand = false
     }
 
+    // Never leave a stale `.working` pill stuck once every agent has stopped, even if
+    // the user previously expanded the working card or `activeModeIsFromFleet` drifted.
+    if candidate == .idle && state.activeMode.kind == .working {
+      activeModeIsFromFleet = false
+      state.isExpanded = false
+      state.isInteractionLocked = false
+      state.submitMode(.idle, forceReplace: true)
+      panel?.orderOut(nil)
+      reposition()
+      return
+    }
+
     // If the currently displayed mode is from the fleet and its condition cleared, replace it.
     if activeModeIsFromFleet && candidate.priority > state.activeMode.priority {
-      if !state.isLocked {
+      if !state.isLocked || state.activeMode.kind == .working {
         activeModeIsFromFleet = candidate != .idle
         state.submitMode(candidate, expand: shouldExpand, forceReplace: true)
+        if candidate == .idle { panel?.orderOut(nil) }
         reposition()
       }
       return
@@ -610,14 +632,17 @@ final class NotchIslandController: NSObject {
     if candidate != .idle {
       let previousMode = state.activeMode
       state.submitMode(candidate, expand: shouldExpand)
-      if state.activeMode != previousMode && state.activeMode == candidate {
+      if state.activeMode == candidate {
         activeModeIsFromFleet = true
-        ensurePanel()
-        reposition()
+        if state.activeMode != previousMode {
+          ensurePanel()
+          reposition()
+        }
       }
     } else if activeModeIsFromFleet && !state.isLocked {
       activeModeIsFromFleet = false
       state.submitMode(.idle, forceReplace: true)
+      panel?.orderOut(nil)
       reposition()
     }
   }
@@ -1093,6 +1118,7 @@ private struct NotchIslandWorkingPillView: View {
 }
 
 private struct NotchPulsingDotsView: View {
+  @State private var pulsing = false
   private let colors: [Color] = [
     Color(red: 0.72, green: 0.54, blue: 0.99),
     Color(red: 0.44, green: 0.89, blue: 0.68),
@@ -1100,21 +1126,22 @@ private struct NotchPulsingDotsView: View {
   ]
 
   var body: some View {
-    TimelineView(.animation(minimumInterval: 0.08)) { context in
-      let t = context.date.timeIntervalSinceReferenceDate
-      HStack(spacing: 3) {
-        ForEach(0..<3, id: \.self) { index in
-          let phase = sin(t * 5.2 - Double(index) * 0.9)
-          let scale = 0.75 + 0.30 * ((phase + 1) / 2)
-          let opacity = 0.45 + 0.55 * ((phase + 1) / 2)
-          Circle()
-            .fill(colors[index])
-            .frame(width: 5, height: 5)
-            .scaleEffect(scale)
-            .opacity(opacity)
-        }
+    HStack(spacing: 3) {
+      ForEach(0..<3, id: \.self) { index in
+        Circle()
+          .fill(colors[index])
+          .frame(width: 5, height: 5)
+          .scaleEffect(pulsing ? 1.05 : 0.75)
+          .opacity(pulsing ? 1.0 : 0.45)
+          .animation(
+            .easeInOut(duration: 0.55)
+              .repeatForever(autoreverses: true)
+              .delay(Double(index) * 0.16),
+            value: pulsing
+          )
       }
     }
+    .onAppear { pulsing = true }
   }
 }
 

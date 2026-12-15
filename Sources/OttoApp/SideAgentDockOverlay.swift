@@ -1297,7 +1297,9 @@ struct SideDockMiniChatView: View {
   }
 
   private func pickImages() {
+    NSApp.activate(ignoringOtherApps: true)
     let panel = NSOpenPanel()
+    panel.level = .modalPanel
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = true
@@ -1313,6 +1315,25 @@ struct SideDockMiniChatView: View {
       pendingImages.append(try imageStore.saveFile(url))
     } catch {
       attachmentError = error.localizedDescription
+    }
+  }
+
+  private func attachImage(_ image: NSImage) {
+    do {
+      pendingImages.append(try imageStore.saveImage(image))
+    } catch {
+      attachmentError = error.localizedDescription
+    }
+  }
+
+  private func attachImagesFromPasteboard() -> Bool {
+    attachmentError = nil
+    do {
+      pendingImages.append(contentsOf: try imageStore.paste(from: .general))
+      return true
+    } catch {
+      attachmentError = error.localizedDescription
+      return false
     }
   }
 
@@ -1504,17 +1525,35 @@ struct SideDockMiniChatView: View {
         .buttonStyle(.plain)
         .help("Attach images")
 
-        TextField(
-          "",
+        OttoComposerTextView(
           text: $composerDraft,
-          prompt: Text("Message \(seat.name)").foregroundStyle(Color.white.opacity(0.4))
+          placeholder: "Message \(seat.name)",
+          font: .systemFont(ofSize: 13),
+          textColor: .white,
+          placeholderColor: NSColor.white.withAlphaComponent(0.4),
+          tintColor: .white,
+          minHeight: 22,
+          maxHeight: 96,
+          isEnabled: true,
+          focusToken: 0,
+          accessibilityLabel: "Message \(seat.name)",
+          onSubmit: {
+            sendWithAttachments()
+          },
+          onPasteImage: {
+            attachImagesFromPasteboard()
+          },
+          onDropImageURLs: { urls in
+            attachmentError = nil
+            for url in urls { attachImageURL(url) }
+            return !urls.isEmpty
+          },
+          onDropImage: { image in
+            attachmentError = nil
+            attachImage(image)
+            return true
+          }
         )
-        .textFieldStyle(.plain)
-        .font(.ottoDisplay(13))
-        .foregroundStyle(.white)
-        .onSubmit {
-          sendWithAttachments()
-        }
 
         Button {} label: {
           Image(systemName: "mic.fill")
@@ -1557,15 +1596,19 @@ struct SideDockMiniChatView: View {
           lineWidth: isDropTargeted ? 1.5 : 1
         )
     )
-    .dropDestination(for: URL.self) { urls, _ in
-      let exts: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "webp", "heic"]
-      let images = urls.filter { $0.isFileURL && exts.contains($0.pathExtension.lowercased()) }
-      guard !images.isEmpty else { return false }
-      attachmentError = nil
-      for url in images { attachImageURL(url) }
-      return true
-    } isTargeted: { targeted in
-      if isDropTargeted != targeted { isDropTargeted = targeted }
+    .onDrop(of: ChatImageAttachmentStore.dropContentTypes, isTargeted: $isDropTargeted) {
+      providers in
+      ChatImageAttachmentStore.acceptDrop(
+        providers: providers,
+        onURL: { url in
+          attachmentError = nil
+          attachImageURL(url)
+        },
+        onImage: { image in
+          attachmentError = nil
+          attachImage(image)
+        }
+      )
     }
     .shadow(color: .black.opacity(0.55), radius: 28, y: 12)
     .preferredColorScheme(.dark)
@@ -1638,6 +1681,7 @@ struct SideDockMiniChatView: View {
 
 /// Animated 3-dot thinking pill (violet, mint, rose) shown at bottom-right of a working bot seat.
 private struct SideDockThinkingDotsView: View {
+  @State private var pulsing = false
   private let colors: [Color] = [
     Color(red: 0.72, green: 0.54, blue: 0.99),
     Color(red: 0.44, green: 0.89, blue: 0.68),
@@ -1645,25 +1689,26 @@ private struct SideDockThinkingDotsView: View {
   ]
 
   var body: some View {
-    TimelineView(.animation(minimumInterval: 0.08)) { context in
-      let t = context.date.timeIntervalSinceReferenceDate
-      HStack(spacing: 3) {
-        ForEach(0..<3, id: \.self) { index in
-          let phase = sin(t * 5.2 - Double(index) * 0.9)
-          let scale = 0.78 + 0.28 * ((phase + 1) / 2)
-          let opacity = 0.55 + 0.45 * ((phase + 1) / 2)
-          Circle()
-            .fill(colors[index])
-            .frame(width: 5.5, height: 5.5)
-            .scaleEffect(scale)
-            .opacity(opacity)
-        }
+    HStack(spacing: 3) {
+      ForEach(0..<3, id: \.self) { index in
+        Circle()
+          .fill(colors[index])
+          .frame(width: 5.5, height: 5.5)
+          .scaleEffect(pulsing ? 1.06 : 0.78)
+          .opacity(pulsing ? 1.0 : 0.50)
+          .animation(
+            .easeInOut(duration: 0.55)
+              .repeatForever(autoreverses: true)
+              .delay(Double(index) * 0.16),
+            value: pulsing
+          )
       }
-      .padding(.horizontal, 5)
-      .padding(.vertical, 3.5)
-      .background(Color(red: 0.11, green: 0.115, blue: 0.125), in: Capsule())
-      .overlay(Capsule().strokeBorder(Color.black, lineWidth: 1.5))
     }
+    .padding(.horizontal, 5)
+    .padding(.vertical, 3.5)
+    .background(Color(red: 0.11, green: 0.115, blue: 0.125), in: Capsule())
+    .overlay(Capsule().strokeBorder(Color.black, lineWidth: 1.5))
+    .onAppear { pulsing = true }
   }
 }
 

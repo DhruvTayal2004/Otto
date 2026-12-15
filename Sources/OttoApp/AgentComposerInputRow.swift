@@ -20,6 +20,8 @@ struct AgentComposerInputRow: View {
   let pickImages: () -> Void
   let attachImagesFromPasteboard: () -> Void
   let attachTextFromPasteboard: () -> Void
+  var attachDroppedImages: (([URL]) -> Bool)? = nil
+  var attachDroppedImage: ((NSImage) -> Bool)? = nil
   let submitText: (String) -> Void
   let interrupt: () -> Void
 
@@ -95,7 +97,9 @@ struct AgentComposerInputRow: View {
           onPasteLargeText: {
             attachTextFromPasteboard()
             return true
-          }
+          },
+          onDropImageURLs: attachDroppedImages,
+          onDropImage: attachDroppedImage
         )
         .onChange(of: draft.text) { _, text in
           if selectedMentionIndex != 0 { selectedMentionIndex = 0 }

@@ -373,10 +373,20 @@ struct AgentConversationBody: View {
           handleLink(url)
         }
       )
-      .dropDestination(for: URL.self) { urls, _ in
-        attachDroppedImages(urls)
-      } isTargeted: { targeted in
-        if isImageDropTargeted != targeted { isImageDropTargeted = targeted }
+      .onDrop(of: ChatImageAttachmentStore.dropContentTypes, isTargeted: $isImageDropTargeted) {
+        providers in
+        guard acceptsComposerInput else { return false }
+        return ChatImageAttachmentStore.acceptDrop(
+          providers: providers,
+          onURL: { url in
+            attachmentError = nil
+            attachImageFile(url)
+          },
+          onImage: { image in
+            attachmentError = nil
+            attachImage(image)
+          }
+        )
       }
       .overlay {
         if isImageDropTargeted {
@@ -2567,6 +2577,13 @@ struct AgentConversationBody: View {
         pickImages: pickImages,
         attachImagesFromPasteboard: attachImagesFromPasteboard,
         attachTextFromPasteboard: attachTextFromPasteboard,
+        attachDroppedImages: attachDroppedImages,
+        attachDroppedImage: { image in
+          guard acceptsComposerInput else { return false }
+          attachmentError = nil
+          attachImage(image)
+          return true
+        },
         submitText: { submit(rawInput: $0) },
         interrupt: interrupt
       )
@@ -2759,7 +2776,9 @@ struct AgentConversationBody: View {
   }
 
   private func pickImages() {
+    NSApp.activate(ignoringOtherApps: true)
     let panel = NSOpenPanel()
+    panel.level = .modalPanel
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = true

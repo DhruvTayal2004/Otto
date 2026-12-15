@@ -4,6 +4,18 @@ All notable changes to Otto (called Muse before 0.2.0) are documented here. Each
 published verbatim as the in-app update notes and on the download site, so write for users:
 lead with what they can now do, not how it was implemented.
 
+## Unreleased
+
+### Fixed
+
+- **Bots and agents can reliably create and update automations.** `routine.create` and `routine.update` now default engine-managed fields (such as timestamps, revision, and timezone), accept both wrapped and top-level routine payloads, and report the exact missing field name if an input is incomplete (issue #190).
+- **Scheduled automations no longer fail when their bot is mid-reply.** If a routine fires while its target bot is already working on a chat turn, Otto now records "agent busy" and queues the run to start automatically once the bot finishes instead of failing with an invalid state transition (issue #191).
+- **Sidebar usage rings clear automatically after a quota resets.** OpenCode and other providers no longer stay stuck at 0% remaining once the reported reset time passes or a subsequent run on the same account succeeds (issue #183).
+- **Voice stays listening when you switch spaces.** Switching to another space during an active voice conversation now cleanly hands off the microphone to the new space and records a visible switch note instead of going silent (issue #184).
+- **Pages opened by voice or agents load on the first attempt.** `browser.open` and `browser.open_tab` now start loading the page immediately, surface load failures instead of silently reporting success, keep browser updates flowing without waiting on bookmark import, and prefer your shared browser over agent-owned browsers (issue #177).
+- **Voice works reliably with Otto Harness and OpenCode.** `agent.spawn` now accepts "Otto Harness" and other provider aliases, OpenCode 2.x errors (such as OpenRouter 402 credit limits) surface their real message instead of a generic failure, and voice retries loading missing model catalogues for installed harnesses (issue #199). Thanks to Dhruv Tayal (DhruvTayal2004) for PR #200.
+- **Local voice no longer hangs in "thinking" or launches logged out.** The local Claude voice assistant now inherits Otto's signed-in Claude account folder and recovers automatically with a 60-second silence watchdog if the helper process stalls or exits (issues #178, #186). Thanks to Dhruv Tayal (DhruvTayal2004) for PR #198.
+
 ## 0.2.23 — 2026-12-10
 
 ### New

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 struct ChatImageAttachment: Identifiable, Equatable {
   let id = UUID()
@@ -12,6 +13,52 @@ struct ChatImageAttachment: Identifiable, Equatable {
 struct ChatImageAttachmentStore {
   let directory: String
   static let maximumImageBytes: Int64 = 50 * 1_048_576
+  nonisolated static let supportedExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "webp", "heic"]
+  static let dropContentTypes: [UTType] = [.fileURL, .image, .png, .jpeg, .tiff, .heic]
+
+  /// Handles SwiftUI `.onDrop` for file URLs (Finder/Desktop) AND raw image data / promises
+  /// (macOS floating screenshot thumbnails, browser images, Preview).
+  static func acceptDrop(
+    providers: [NSItemProvider],
+    onURL: @escaping @MainActor (URL) -> Void,
+    onImage: @escaping @MainActor (NSImage) -> Void
+  ) -> Bool {
+    var handled = false
+    for provider in providers {
+      if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+        handled = true
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+          let url: URL?
+          if let data = item as? Data {
+            url = URL(dataRepresentation: data, relativeTo: nil)
+          } else if let direct = item as? URL {
+            url = direct
+          } else if let str = item as? String {
+            url = URL(string: str)
+          } else {
+            url = nil
+          }
+          guard let url, url.isFileURL,
+            Self.supportedExtensions.contains(url.pathExtension.lowercased())
+          else { return }
+          Task { @MainActor in onURL(url) }
+        }
+      } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+        handled = true
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+          guard let data, let image = NSImage(data: data) else { return }
+          Task { @MainActor in onImage(image) }
+        }
+      } else if provider.canLoadObject(ofClass: NSImage.self) {
+        handled = true
+        _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
+          guard let image = object as? NSImage else { return }
+          Task { @MainActor in onImage(image) }
+        }
+      }
+    }
+    return handled
+  }
 
   enum AttachmentError: LocalizedError {
     case notAFile, fileTooLarge, unreadableImage, emptyClipboard
@@ -60,10 +107,21 @@ struct ChatImageAttachmentStore {
   }
 
   private func destination(preferredName: String) throws -> URL {
-    let folder = URL(fileURLWithPath: directory, isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let name = preferredName.replacingOccurrences(of: "/", with: "-")
-    return folder.appending(path: "\(Int(Date.now.timeIntervalSince1970))-\(UUID())-\(name)")
+    let filename = "\(Int(Date.now.timeIntervalSince1970))-\(UUID())-\(name)"
+    let primary = URL(fileURLWithPath: directory, isDirectory: true)
+    if !directory.isEmpty, directory != "/", directory != "/.otto/chat-attachments" {
+      do {
+        try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
+        return primary.appending(path: filename)
+      } catch {
+        // Fall through to a guaranteed-writable temp folder when a bot's workspace is read-only.
+      }
+    }
+    let fallback = FileManager.default.temporaryDirectory
+      .appending(path: "otto-chat-attachments", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+    return fallback.appending(path: filename)
   }
 
   static func compose(typed: String?, pastes: [ChatPastedText], images: [ChatImageAttachment])
