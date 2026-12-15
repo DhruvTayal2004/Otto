@@ -155,7 +155,9 @@ struct CEOBotManagementTests {
     #expect(services.sidebarSections.sectionID(forBot: created.profileID) == nil)
   }
 
-  @Test("Bot reply to user after receiving a teammate message stays visible in DM even with team history")
+  @Test(
+    "Bot reply to user after receiving a teammate message stays visible in DM even with team history"
+  )
   func teammateReplyRelayedToUserStaysVisibleInDM() async throws {
     let (services, root) = makeServices()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -232,7 +234,8 @@ struct CEOBotManagementTests {
       )
     )
     #expect(designer.permissionMode == "unrestricted")
-    #expect(services.agentProfiles.profile(id: designer.profileID)?.permissionMode == "unrestricted")
+    #expect(
+      services.agentProfiles.profile(id: designer.profileID)?.permissionMode == "unrestricted")
 
     let auditor = try services.controlCreateBot(
       BotCreateInput(

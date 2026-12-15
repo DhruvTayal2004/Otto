@@ -59,7 +59,9 @@ public final class SidebarSectionStore: ObservableObject {
   public func section(named name: String) -> SidebarSection? {
     let target = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !target.isEmpty else { return nil }
-    return sections.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    return sections.first {
+      $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
+    }
   }
 
   public func sectionID(forBot profileID: UUID) -> UUID? {

@@ -128,7 +128,8 @@ struct AnthropicPromptCachingAndCompactorGuardTests {
     #expect(!compactor.isCircuitOpen(for: session.id))
   }
 
-  @Test("90%-TTL and idle-aware compaction guard defers active re-compaction until idle or 90% full")
+  @Test(
+    "90%-TTL and idle-aware compaction guard defers active re-compaction until idle or 90% full")
   func compactionTTLAndIdleGuard() async {
     let compactor = HarnessCompactor(
       policy: .init(

@@ -244,7 +244,8 @@ struct Phase3QAControlTests {
     let promoted = try #require(services.tickets.ticket(id: second.id))
     #expect(promoted.status == .doing)
     #expect(!promoted.isWaitingOnResources)
-    #expect(harness.sent.contains { $0.profile == harness.researcher.id && $0.message.contains("T-2") })
+    #expect(
+      harness.sent.contains { $0.profile == harness.researcher.id && $0.message.contains("T-2") })
 
     // Cancelling an already-cancelled ticket fails cleanly.
     await #expect(throws: TicketStore.TicketError.self) {
@@ -254,7 +255,9 @@ struct Phase3QAControlTests {
 
   // MARK: 3. Scoped Interrupt (`bot.interrupt`)
 
-  @Test("bot.interrupt enforces ownership: allowed for owner/CEO on delegated work, rejected for unrelated peer or user DM")
+  @Test(
+    "bot.interrupt enforces ownership: allowed for owner/CEO on delegated work, rejected for unrelated peer or user DM"
+  )
   func botInterruptOwnershipEnforcement() async throws {
     let harness = try await Harness()
     defer { harness.stop() }

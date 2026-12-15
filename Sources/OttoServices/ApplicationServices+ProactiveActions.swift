@@ -209,7 +209,9 @@ extension ApplicationServices {
       if let channel, !channel.isEmpty {
         let normalizedChannel = ProactiveSourceKey.normalizedServerName(channel)
         return .agentEvent(
-          types: ["proactive.connector.\(base).\(normalizedChannel.isEmpty ? "channel" : normalizedChannel)"],
+          types: [
+            "proactive.connector.\(base).\(normalizedChannel.isEmpty ? "channel" : normalizedChannel)"
+          ],
           nodeID: nil)
       }
       return .agentEvent(types: ["proactive.connector.\(base)"], nodeID: nil)

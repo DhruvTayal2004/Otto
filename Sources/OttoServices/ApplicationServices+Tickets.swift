@@ -1390,7 +1390,8 @@ public struct TicketListTool: OttoTool {
       """,
     inputSchema: .objectSchema(
       properties: [
-        "status": .stringSchema(description: "todo, doing, blocked, review, done, cancelled or all"),
+        "status": .stringSchema(
+          description: "todo, doing, blocked, review, done, cancelled or all"),
         "mine": .booleanSchema(description: "Only tickets you own, created or review"),
       ]),
     outputSchema: .objectSchema(), requiredScopes: [.agentRead], riskLevel: .read)

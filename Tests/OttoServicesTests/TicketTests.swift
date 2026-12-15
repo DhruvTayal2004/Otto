@@ -531,7 +531,9 @@ struct TicketTests {
     }
   }
 
-  @Test("Ticket dispatch runs in an isolated, sidebar-hidden thread distinct from the bot's canonical DM")
+  @Test(
+    "Ticket dispatch runs in an isolated, sidebar-hidden thread distinct from the bot's canonical DM"
+  )
   func isolatedTicketExecutionThread() async throws {
     let harness = try await IsolatedThreadHarness()
     defer { harness.stop() }
@@ -621,7 +623,8 @@ struct TicketTests {
     #expect(harness.spawnedInputs.count == 2)
   }
 
-  @Test("Completing and approving a ticket notifies reviewer cleanly and stops the isolated process")
+  @Test(
+    "Completing and approving a ticket notifies reviewer cleanly and stops the isolated process")
   func completionReturnPathAndTerminalCleanup() async throws {
     let harness = try await IsolatedThreadHarness()
     defer { harness.stop() }
@@ -667,7 +670,9 @@ struct TicketTests {
     #expect(services.ticketExecutionSession(ticketID: ticket.id) == designerTicketNodeID)
   }
 
-  @Test("Phase 2 x Phase 3: bot.interrupt, ticket.cancel, and resource-lock queue use isolated ticket threads")
+  @Test(
+    "Phase 2 x Phase 3: bot.interrupt, ticket.cancel, and resource-lock queue use isolated ticket threads"
+  )
   func phase2x3IsolatedThreadInterruptCancelAndResourceQueue() async throws {
     let harness = try await IsolatedThreadHarness()
     defer { harness.stop() }

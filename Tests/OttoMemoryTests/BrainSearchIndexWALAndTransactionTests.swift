@@ -1,13 +1,13 @@
 import Foundation
 import Testing
 
+@testable import OttoMemory
+
 #if canImport(SQLite3)
   import SQLite3
 #else
   import CSQLite
 #endif
-
-@testable import OttoMemory
 
 @Suite("BrainSearchIndex WAL and transactional rebuild")
 struct BrainSearchIndexWALAndTransactionTests {

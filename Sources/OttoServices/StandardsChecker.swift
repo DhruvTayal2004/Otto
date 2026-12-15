@@ -243,7 +243,8 @@ public enum StandardsChecker {
       else { return nil }
 
       let statusRaw = runGit(in: workspacePath, arguments: ["status", "--short"]) ?? ""
-      let statusLines = statusRaw
+      let statusLines =
+        statusRaw
         .split(separator: "\n", omittingEmptySubsequences: true)
         .map(String.init)
       if statusLines.isEmpty {
@@ -257,7 +258,8 @@ public enum StandardsChecker {
       sections.append("git status --short:\n\(clippedStatus)\(statusSuffix)")
 
       let diffRaw = runGit(in: workspacePath, arguments: ["diff", "--stat"]) ?? ""
-      let diffLines = diffRaw
+      let diffLines =
+        diffRaw
         .split(separator: "\n", omittingEmptySubsequences: true)
         .map(String.init)
       if !diffLines.isEmpty {

@@ -369,7 +369,9 @@ struct SidebarBotRowLabel<Avatar: View>: View {
             .padding(.horizontal, 4.5)
             .padding(.vertical, 1.5)
             .background(delegatingAccent.opacity(0.14), in: Capsule())
-            .accessibilityLabel("Waiting on \(activeDelegationCount) delegated task\(activeDelegationCount == 1 ? "" : "s")")
+            .accessibilityLabel(
+              "Waiting on \(activeDelegationCount) delegated task\(activeDelegationCount == 1 ? "" : "s")"
+            )
           }
         }
         Text(preview)

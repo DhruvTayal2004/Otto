@@ -154,13 +154,16 @@ public actor AmbientEventBus {
     ]
     var handles: [FileWatcherHandle] = []
     for candidate in candidates {
-      if let handle = FileWatcherHandle(path: candidate, queue: queue, onChange: { [weak self] needsRearm in
-        guard let self else { return }
-        Task {
-          await self.scheduleGitDebounce(
-            repoPath: repoPath, changedPath: candidate, rearm: needsRearm)
-        }
-      }) {
+      if let handle = FileWatcherHandle(
+        path: candidate, queue: queue,
+        onChange: { [weak self] needsRearm in
+          guard let self else { return }
+          Task {
+            await self.scheduleGitDebounce(
+              repoPath: repoPath, changedPath: candidate, rearm: needsRearm)
+          }
+        })
+      {
         handles.append(handle)
         // Prefer watching HEAD + logs/HEAD; only fall back to gitDir if neither file exists.
         if handles.count == 2 { break }
@@ -210,7 +213,8 @@ public actor AmbientEventBus {
     guard let content = try? String(contentsOf: dotGit, encoding: .utf8) else { return nil }
     let firstLine = content.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
     guard firstLine.hasPrefix("gitdir:") else { return nil }
-    let rawTarget = firstLine.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawTarget = firstLine.dropFirst("gitdir:".count).trimmingCharacters(
+      in: .whitespacesAndNewlines)
     guard !rawTarget.isEmpty else { return nil }
     if rawTarget.hasPrefix("/") {
       return URL(fileURLWithPath: rawTarget).standardizedFileURL

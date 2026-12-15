@@ -424,7 +424,8 @@ extension ApplicationServices {
         text: "Hire a new bot",
         detail: unrestricted
           ? "\(name) can hire specialists with bot.create and file them into folders."
-          : "\(name) can hire specialists with bot.create; asks first under its current permission mode."),
+          : "\(name) can hire specialists with bot.create; asks first under its current permission mode."
+      ),
     ]
     let own = rules.custom.map { rule in
       CEOPower(

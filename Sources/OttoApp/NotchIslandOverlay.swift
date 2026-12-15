@@ -690,7 +690,8 @@ final class NotchIslandController: NSObject {
 
   private func handleProactiveInterrupt(_ payload: ProactiveSurfacePayload) {
     guard NotchIslandPreferences.isEnabled else { return }
-    let resolved = resolveAgentVisuals(profileID: payload.profileID, fallbackName: payload.agentName)
+    let resolved = resolveAgentVisuals(
+      profileID: payload.profileID, fallbackName: payload.agentName)
 
     if let reviewID = payload.reviewID {
       let approval = NotchIslandApproval(
@@ -1114,10 +1115,12 @@ private struct NotchIslandWorkingPillView: View {
         showsSparks: false,
         accessory: primary.accessory
       )
-      Text(totalCount > 1 ? "\(primary.name) +\(totalCount - 1) working" : "\(primary.name) working")
-        .font(.ottoDisplay(12).weight(.semibold))
-        .foregroundStyle(.white)
-        .lineLimit(1)
+      Text(
+        totalCount > 1 ? "\(primary.name) +\(totalCount - 1) working" : "\(primary.name) working"
+      )
+      .font(.ottoDisplay(12).weight(.semibold))
+      .foregroundStyle(.white)
+      .lineLimit(1)
       NotchPulsingDotsView()
     }
     .padding(.horizontal, 14)
@@ -1196,7 +1199,8 @@ private struct NotchIslandWorkingCardView: View {
           }
           .padding(.horizontal, 10)
           .padding(.vertical, 7)
-          .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .background(
+            Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
       }
 
@@ -1294,7 +1298,9 @@ struct NotchIslandApprovalCardView: View {
           .foregroundStyle(Color.white.opacity(0.85))
           .padding(.horizontal, 14)
           .frame(height: 32)
-          .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          .background(
+            Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+          )
           .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
               .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
@@ -1676,8 +1682,8 @@ struct NotchIslandPromptCardView: View {
   }
 }
 
-private extension String {
-  var nilIfEmpty: String? {
+extension String {
+  fileprivate var nilIfEmpty: String? {
     isEmpty ? nil : self
   }
 }

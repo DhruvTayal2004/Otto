@@ -298,7 +298,8 @@ public final class ProactiveRuntime {
         title: "Webhook /\(slug) received",
         summary: ProactiveSanitizer.redact(summary),
         urgency: .normal,
-        fingerprint: "ambient:webhook:\(slug):\(payloadDigest ?? String(Int(now.timeIntervalSince1970)))",
+        fingerprint:
+          "ambient:webhook:\(slug):\(payloadDigest ?? String(Int(now.timeIntervalSince1970)))",
         detectedAt: now,
         metadata: [
           "source": "Webhook · /\(slug)",
@@ -331,7 +332,8 @@ public final class ProactiveRuntime {
         title: "\(cleanSource) #\(cleanChannel) activity",
         summary: ProactiveSanitizer.fence(summary, source: cleanSource, limit: 280),
         urgency: .normal,
-        fingerprint: "ambient:msg:\(cleanSource.lowercased()):\(cleanChannel.lowercased()):\(ProactiveWatcherEngine.digest([summary]) ?? "0")",
+        fingerprint:
+          "ambient:msg:\(cleanSource.lowercased()):\(cleanChannel.lowercased()):\(ProactiveWatcherEngine.digest([summary]) ?? "0")",
         detectedAt: now,
         metadata: metadata,
         sourceConnector: cleanSource,
@@ -348,12 +350,14 @@ public final class ProactiveRuntime {
         title: "\(label) finished a run",
         summary: ProactiveSanitizer.redact(String(summary.prefix(280))),
         urgency: .normal,
-        fingerprint: "ambient:agent:\(nodeID.uuidString.lowercased()):\(Int(now.timeIntervalSince1970))",
+        fingerprint:
+          "ambient:agent:\(nodeID.uuidString.lowercased()):\(Int(now.timeIntervalSince1970))",
         detectedAt: now,
         metadata: [
           "source": label,
           "nodeID": nodeID.uuidString,
-          ProactiveSignal.promptKey: "Review the completed output from \(label): \(String(summary.prefix(400)))",
+          ProactiveSignal.promptKey:
+            "Review the completed output from \(label): \(String(summary.prefix(400)))",
         ],
         projectID: projectID,
         confidenceScore: 0.75
@@ -698,10 +702,11 @@ public final class ProactiveRuntime {
       if case .runPrompt(let agent, _) = added.proposedAction, let agent {
         matchedAgentName = agent
         let trimmed = agent.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
-        matchedProfileID = services.agentProfiles.activeProfiles.first {
-          $0.handle.caseInsensitiveCompare(trimmed) == .orderedSame
-            || $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
-        }?.id
+        matchedProfileID =
+          services.agentProfiles.activeProfiles.first {
+            $0.handle.caseInsensitiveCompare(trimmed) == .orderedSame
+              || $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
+          }?.id
       }
       _ = await interruptionRouter.route(
         suggestion: added,

@@ -6,6 +6,10 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
+### Fixed
+
+- **Linux daemon builds remain compatible with Codex version discovery.** Platform-specific PTY cleanup is now scoped to the platforms that provide it.
+
 ## 0.2.24 — 2026-12-15
 
 ### New

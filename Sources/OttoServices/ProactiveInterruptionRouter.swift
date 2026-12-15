@@ -113,7 +113,8 @@ public actor ProactiveInterruptionRouter {
   public static let interruptThreshold: Double = 0.75
 
   public typealias BriefSink = @Sendable (ProactiveSurfacePayload) async -> Void
-  public typealias NotificationPoster = @Sendable (Notification.Name, ProactiveSurfacePayload) -> Void
+  public typealias NotificationPoster =
+    @Sendable (Notification.Name, ProactiveSurfacePayload) -> Void
 
   private var focusState: ProactiveFocusState
   private var briefSink: BriefSink?
@@ -127,13 +128,14 @@ public actor ProactiveInterruptionRouter {
   ) {
     self.focusState = focusState
     self.briefSink = briefSink
-    self.poster = poster ?? { name, payload in
-      NotificationCenter.default.post(
-        name: name,
-        object: nil,
-        userInfo: [ProactiveSurfacePayload.userInfoKey: payload]
-      )
-    }
+    self.poster =
+      poster ?? { name, payload in
+        NotificationCenter.default.post(
+          name: name,
+          object: nil,
+          userInfo: [ProactiveSurfacePayload.userInfoKey: payload]
+        )
+      }
   }
 
   public func setFocusState(_ state: ProactiveFocusState) {

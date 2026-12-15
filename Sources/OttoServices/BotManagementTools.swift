@@ -55,16 +55,22 @@ public struct BotCreateTool: OttoTool {
       properties: [
         "name": .stringSchema(description: "Display name for the bot (e.g. 'Forge', 'Scout')."),
         "responsibility": .stringSchema(
-          description: "Short role/job title shown as a pill (e.g. 'Builder', 'Research', 'Designer')."),
+          description:
+            "Short role/job title shown as a pill (e.g. 'Builder', 'Research', 'Designer')."),
         "instructions": .stringSchema(description: "Optional detailed operating instructions."),
         "provider": .stringSchema(
-          description: "Optional harness provider name (e.g. 'Claude Code', 'Codex', 'Antigravity', 'Hermes')."),
+          description:
+            "Optional harness provider name (e.g. 'Claude Code', 'Codex', 'Antigravity', 'Hermes')."
+        ),
         "model": .stringSchema(description: "Optional model identifier for the chosen provider."),
-        "effort": .stringSchema(description: "Optional reasoning effort level (e.g. 'low', 'medium', 'high')."),
+        "effort": .stringSchema(
+          description: "Optional reasoning effort level (e.g. 'low', 'medium', 'high')."),
         "permissionMode": .stringSchema(
-          description: "Optional permission mode: readOnly, workspaceWrite (default), or unrestricted."),
+          description:
+            "Optional permission mode: readOnly, workspaceWrite (default), or unrestricted."),
         "sectionName": .stringSchema(
-          description: "Optional sidebar category/folder name to file this bot into (created if missing)."),
+          description:
+            "Optional sidebar category/folder name to file this bot into (created if missing)."),
       ],
       required: ["name", "responsibility"]
     ),
@@ -116,7 +122,8 @@ public struct BotUpdateProfileTool: OttoTool {
         "responsibility": .stringSchema(description: "Optional new role/job title."),
         "instructions": .stringSchema(description: "Optional new operating instructions."),
         "provider": .stringSchema(description: "Optional new provider name."),
-        "model": .stringSchema(description: "Optional new model id (empty string clears to default)."),
+        "model": .stringSchema(
+          description: "Optional new model id (empty string clears to default)."),
         "effort": .stringSchema(description: "Optional new reasoning effort."),
         "sectionName": .stringSchema(
           description: "Optional sidebar folder name (empty string ungroups the bot)."),
@@ -173,7 +180,8 @@ public struct BotArchiveTool: OttoTool {
   public init(handler: @escaping @Sendable (BotArchiveInput) async throws -> BotArchiveOutput) {
     self.handler = handler
   }
-  public func call(_ input: BotArchiveInput, context: ToolContext) async throws -> BotArchiveOutput {
+  public func call(_ input: BotArchiveInput, context: ToolContext) async throws -> BotArchiveOutput
+  {
     try await handler(input)
   }
 }
@@ -467,6 +475,6 @@ extension ApplicationServices {
   }
 }
 
-private extension String {
-  var nilIfEmpty: String? { isEmpty ? nil : self }
+extension String {
+  fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }

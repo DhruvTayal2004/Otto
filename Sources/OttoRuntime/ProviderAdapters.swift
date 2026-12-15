@@ -541,7 +541,9 @@ public struct CodexAdapter: AgentAdapter {
       }
       defer {
         watchdog.cancel()
-        process.close()
+        #if !os(Linux)
+          process.close()
+        #endif
       }
       var data = Data()
       var oversized = false

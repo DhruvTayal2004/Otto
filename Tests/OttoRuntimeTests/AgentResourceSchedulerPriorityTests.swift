@@ -20,7 +20,8 @@ struct AgentResourceSchedulerPriorityTests {
 
     let order = AdmissionOrder()
 
-    func enqueue(_ id: UUID, priority: AgentResourcePriority) async throws -> Task<Void, any Error> {
+    func enqueue(_ id: UUID, priority: AgentResourcePriority) async throws -> Task<Void, any Error>
+    {
       let task = Task {
         try await scheduler.acquire(id, priority: priority)
         await order.record(id)

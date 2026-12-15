@@ -81,7 +81,9 @@ struct FirstRunSnapshotTests {
       .padding(36)
     }
     .environment(\.ottoPalette, palette)
-    try render(chromePreview, size: CGSize(width: 760, height: 420), to: "\(output)/chrome-widgets.png", light: false)
+    try render(
+      chromePreview, size: CGSize(width: 760, height: 420), to: "\(output)/chrome-widgets.png",
+      light: false)
 
     // Phase 5A: Top-Center Notch Agent Prompt Overlay
     let notchPreview = ZStack(alignment: .top) {
@@ -93,7 +95,9 @@ struct FirstRunSnapshotTests {
       .padding(.top, 14)
     }
     .environment(\.ottoPalette, palette)
-    try render(notchPreview, size: CGSize(width: 640, height: 420), to: "\(output)/notch-prompt.png", light: false)
+    try render(
+      notchPreview, size: CGSize(width: 640, height: 420), to: "\(output)/notch-prompt.png",
+      light: false)
 
     // Phase 5B: Right-Edge Concave Agent Dock + Floating Mini-Chat Drawer
     let sampleSeat = SideDockSeat(
@@ -119,7 +123,9 @@ struct FirstRunSnapshotTests {
       )
     }
     .environment(\.ottoPalette, palette)
-    try render(sideDockPreview, size: CGSize(width: 540, height: 610), to: "\(output)/side-dock-chat.png", light: false)
+    try render(
+      sideDockPreview, size: CGSize(width: 540, height: 610), to: "\(output)/side-dock-chat.png",
+      light: false)
 
     // Home after hiring Scout: name in the greeting, the first task in the box, the checklist.
     let defaults = UserDefaults.standard

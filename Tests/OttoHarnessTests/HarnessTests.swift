@@ -286,7 +286,8 @@ struct HarnessTests {
     let firstSystem = try #require(first["system"] as? [[String: Any]])
     #expect(firstSystem.first?["type"] as? String == "text")
     #expect(firstSystem.first?["text"] as? String == "authoritative system")
-    #expect((firstSystem.first?["cache_control"] as? [String: Any])?["type"] as? String == "ephemeral")
+    #expect(
+      (firstSystem.first?["cache_control"] as? [String: Any])?["type"] as? String == "ephemeral")
     #expect((first["thinking"] as? [String: Any])?["type"] as? String == "adaptive")
     #expect((first["output_config"] as? [String: Any])?["effort"] as? String == "high")
     let tools = try #require(first["tools"] as? [[String: Any]])

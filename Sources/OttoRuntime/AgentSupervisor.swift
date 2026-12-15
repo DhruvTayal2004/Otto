@@ -937,7 +937,8 @@ public actor AgentSupervisor {
       agent.snapshot.lastPrompt = combined.last(where: { $0.role == .user })?.text
     }
     if agent.snapshot.result == nil {
-      agent.snapshot.result = combined.last(where: { $0.role == .assistant && $0.kind == .text })?.text
+      agent.snapshot.result =
+        combined.last(where: { $0.role == .assistant && $0.kind == .text })?.text
     }
     agents[agentID] = agent
     refreshDelegatingParent(agentID)

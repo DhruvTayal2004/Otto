@@ -189,7 +189,8 @@ struct SQLiteWorkspaceStoreTests {
     #expect(try await reopened.schemaVersion() == 3)
     #expect(try await reopened.loadAgentTranscript(for: nodeID) == firstPayload)
 
-    let updatedPayload = Data(#"[{"role":"user","text":"hello"},{"role":"assistant","text":"hi"}]"#.utf8)
+    let updatedPayload = Data(
+      #"[{"role":"user","text":"hello"},{"role":"assistant","text":"hi"}]"#.utf8)
     try await reopened.saveAgentTranscript(updatedPayload, for: nodeID)
     #expect(try await reopened.loadAgentTranscript(for: nodeID) == updatedPayload)
 

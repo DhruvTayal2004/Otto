@@ -114,7 +114,8 @@ extension ApplicationServices {
         // Internal bot-to-bot handoffs and hidden control turns are plumbing; never flood Home's
         // New updates with raw "Message from 🤖 ... untrusted bot payload" entries unless failed.
         let rawPrompt = snapshot?.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let originalPrompt = snapshot?.lastPrompt.map(PromptSubmission.originalUserText)?
+        let originalPrompt =
+          snapshot?.lastPrompt.map(PromptSubmission.originalUserText)?
           .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isInternalBotRelay =
           rawPrompt.hasPrefix("Message from 🤖")
@@ -122,7 +123,8 @@ extension ApplicationServices {
           || PromptSubmission.isHiddenControlPrompt(rawPrompt)
         if isInternalBotRelay && !failed { continue }
         // A launch prompt can still carry Otto's context envelope; the title is the person's ask.
-        let task = isInternalBotRelay
+        let task =
+          isInternalBotRelay
           ? nil
           : Self.briefSnippet(originalPrompt, limit: 70)
         let board = fromBoard(nodeID, finished: true)

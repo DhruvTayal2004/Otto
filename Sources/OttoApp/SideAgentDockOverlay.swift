@@ -332,7 +332,8 @@ final class SideAgentDockController: NSObject {
 
     var hydrated: [SideDockChatMessage] = []
     if let transcript = snapshot?.transcript, !transcript.isEmpty {
-      let visible = transcript
+      let visible =
+        transcript
         .filter { item in
           item.kind == .text && (item.role == .user || item.role == .assistant)
             && !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -677,7 +678,8 @@ final class SideAgentDockController: NSObject {
   }
 
   private static func firstLine(_ text: String) -> String {
-    let cleaned = text
+    let cleaned =
+      text
       .replacingOccurrences(of: "\r\n", with: "\n")
       .split(separator: "\n", omittingEmptySubsequences: true)
       .first
@@ -1357,7 +1359,8 @@ struct SideDockMiniChatView: View {
     if pendingImages.isEmpty {
       payload = composerDraft
     } else {
-      let base = trimmed.isEmpty
+      let base =
+        trimmed.isEmpty
         ? "Please look at the attached image\(pendingImages.count == 1 ? "" : "s")."
         : composerDraft
       payload = AgentConversationBody.promptText(base, referencing: pendingImages.map(\.path))
@@ -1568,7 +1571,8 @@ struct SideDockMiniChatView: View {
           }
         )
 
-        Button {} label: {
+        Button {
+        } label: {
           Image(systemName: "mic.fill")
             .font(.system(size: 11.5))
             .foregroundStyle(Color.white.opacity(0.65))

@@ -339,7 +339,8 @@ struct TeamComposerView: View {
     if pendingImages.isEmpty {
       text = rawBase
     } else {
-      let base = rawBase.isEmpty
+      let base =
+        rawBase.isEmpty
         ? "Please look at the attached image\(pendingImages.count == 1 ? "" : "s")."
         : rawBase
       text = AgentConversationBody.promptText(base, referencing: pendingImages.map(\.path))

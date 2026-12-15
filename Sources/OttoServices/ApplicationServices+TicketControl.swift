@@ -109,7 +109,8 @@ extension ApplicationServices {
       id: ticket.id, reason: input.reason, by: ticketActor(context))
     return TicketOutput(
       tickets: [summary(cancelled, events: false)],
-      note: "\(cancelled.label) is cancelled. Any running turn was stopped and locks were released.")
+      note: "\(cancelled.label) is cancelled. Any running turn was stopped and locks were released."
+    )
   }
 }
 

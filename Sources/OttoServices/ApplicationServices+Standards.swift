@@ -86,7 +86,8 @@ extension ApplicationServices {
   func checkWork(_ ticket: Ticket) async throws -> StandardsCheck {
     let list = standardsToCheck(ticket)
     guard !list.isEmpty else {
-      return StandardsCheck(checker: "Skipped (no standards)", attempt: ticket.checksThisRound, verdicts: [])
+      return StandardsCheck(
+        checker: "Skipped (no standards)", attempt: ticket.checksThisRound, verdicts: [])
     }
     guard let model = await checkerModel(forBot: ticket.assigneeProfileID) else {
       throw StandardsCheckError.noChecker

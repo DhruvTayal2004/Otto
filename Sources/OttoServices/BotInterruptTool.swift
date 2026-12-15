@@ -51,8 +51,7 @@ public struct BotInterruptTool: OttoTool {
       ], required: ["bot"]),
     outputSchema: .objectSchema(), requiredScopes: [.agentControl], riskLevel: .reversible)
 
-  private let handler:
-    @Sendable (BotInterruptInput, ToolContext) async throws -> BotInterruptOutput
+  private let handler: @Sendable (BotInterruptInput, ToolContext) async throws -> BotInterruptOutput
 
   public init(
     handler:
@@ -211,7 +210,8 @@ extension ApplicationServices {
 
     // If the most recent delivery to `target` is from `callerID` (or from a report when CEO)
     // and was delivered recently (within the last 30 minutes), allow interrupting that delegated turn.
-    if let latest = targetDeliveries
+    if let latest =
+      targetDeliveries
       .filter({ $0.state == .delivered })
       .max(by: { ($0.deliveredAt ?? $0.updatedAt) < ($1.deliveredAt ?? $1.updatedAt) }),
       latest.senderProfileID == callerID,

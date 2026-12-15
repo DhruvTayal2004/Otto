@@ -579,7 +579,8 @@ enum BotWelcomeKickoff {
   }
 
   static func hiddenInstructions(for profile: AgentProfile) -> String {
-    let roleSummary = [profile.jobTitle, profile.role]
+    let roleSummary =
+      [profile.jobTitle, profile.role]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first(where: { !$0.isEmpty }) ?? "teammate"
     return """

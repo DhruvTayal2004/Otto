@@ -78,7 +78,8 @@ struct BotActivityStoreTests {
     #expect(reloaded.items.first { $0.deepLink == .agent(nodeID: oldNode) }?.state == .failed)
   }
 
-  @Test("Intentional SIGTERM (143) recycle on cold-start does not emit Work failed or provider.failure")
+  @Test(
+    "Intentional SIGTERM (143) recycle on cold-start does not emit Work failed or provider.failure")
   func intentionalSigtermRecycleIsNotAFailure() async throws {
     let root = temporaryWorkspace()
     defer { try? FileManager.default.removeItem(at: root) }

@@ -63,7 +63,8 @@ struct FirstRunWelcomeView: View {
 
   /// `startStep` and `knownProviders` let snapshot tests render a step without a live runtime.
   init(
-    services: ApplicationServices, startStep: Int? = nil, knownProviders: [AgentProviderInfo]? = nil,
+    services: ApplicationServices, startStep: Int? = nil,
+    knownProviders: [AgentProviderInfo]? = nil,
     complete: @escaping (FirstRunResult) -> Void
   ) {
     self.services = services
@@ -367,7 +368,8 @@ struct FirstRunWelcomeView: View {
       CurvedPointerArrow()
         .stroke(
           Color(red: 0.48, green: 0.56, blue: 0.98).opacity(0.85),
-          style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+          style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+        )
         .frame(width: 78, height: 34)
         .offset(x: -36)
     }
@@ -386,7 +388,8 @@ struct FirstRunWelcomeView: View {
             Circle()
               .strokeBorder(
                 selected ? Color.white : Color.white.opacity(0.32),
-                lineWidth: 1.5)
+                lineWidth: 1.5
+              )
               .frame(width: 17, height: 17)
             if selected {
               Circle()
@@ -518,7 +521,8 @@ struct FirstRunWelcomeView: View {
 
   private func providerSubtitle(for info: AgentProviderInfo) -> String {
     if info.provider.supportsProviderAccounts,
-      let account = services.providerAccounts.account(id: services.providerAccounts.defaultAccountID)
+      let account = services.providerAccounts.account(
+        id: services.providerAccounts.defaultAccountID)
     {
       return account.name
     }
@@ -613,10 +617,12 @@ struct FirstRunWelcomeView: View {
         )
 
         if !desktopControl.screenRecording {
-          Text("macOS will ask to reopen Otto after Screen Recording — you’ll land right back here.")
-            .font(.ottoDisplay(12))
-            .foregroundStyle(Color.white.opacity(0.48))
-            .padding(.top, 2)
+          Text(
+            "macOS will ask to reopen Otto after Screen Recording — you’ll land right back here."
+          )
+          .font(.ottoDisplay(12))
+          .foregroundStyle(Color.white.opacity(0.48))
+          .padding(.top, 2)
         }
       }
       .frame(maxHeight: 360)
@@ -699,10 +705,12 @@ struct FirstRunWelcomeView: View {
         )
 
         if !desktopControl.screenRecording {
-          Text("macOS will ask to reopen Otto after Screen Recording — you’ll land right back here.")
-            .font(.ottoDisplay(12))
-            .foregroundStyle(Color.white.opacity(0.48))
-            .padding(.top, 2)
+          Text(
+            "macOS will ask to reopen Otto after Screen Recording — you’ll land right back here."
+          )
+          .font(.ottoDisplay(12))
+          .foregroundStyle(Color.white.opacity(0.48))
+          .padding(.top, 2)
         }
       }
       .frame(width: 520)
@@ -809,7 +817,8 @@ struct FirstRunWelcomeView: View {
   }
 
   private func saveSelectedProvider() {
-    UserDefaults.standard.set(selectedProvider.rawValue, forKey: FirstRunPreferences.defaultProvider)
+    UserDefaults.standard.set(
+      selectedProvider.rawValue, forKey: FirstRunPreferences.defaultProvider)
   }
 
   private func finishOnboarding() {

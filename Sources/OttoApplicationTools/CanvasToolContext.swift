@@ -45,7 +45,7 @@ extension CanvasStore {
   @MainActor
   func dispatch(_ command: CanvasCommand, context: ToolContext) throws -> CommandReceipt {
     let receipt = dispatch(command, targetCanvasID: try resolvedCanvasID(for: context))
-    if (context.source == .automation || context.actorID.hasPrefix("ticket-")),
+    if context.source == .automation || context.actorID.hasPrefix("ticket-"),
       case .createNode(.agent, _, nil) = command,
       let nodeID = receipt.affectedNodeIDs.first
     {
