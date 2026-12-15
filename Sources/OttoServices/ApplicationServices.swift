@@ -283,7 +283,14 @@ public final class ApplicationServices: ObservableObject {
       state: { [weak self] id in await self?.queuedAgentState(id) },
       send: { [weak self] id, text in
         guard let self else { throw CancellationError() }
-        try await self.sendPrompt(agentID: id, prompt: text)
+        do {
+          try await self.sendPrompt(agentID: id, prompt: text)
+        } catch let error as RuntimeError {
+          if case .invalidTransition = error {
+            throw AgentMessageQueue.DeliveryError.notAccepted(error.localizedDescription)
+          }
+          throw error
+        }
       }
     )
   }
@@ -1736,11 +1743,9 @@ public final class ApplicationServices: ObservableObject {
           && ($0.state == .waitingUser || $0.state == .waitingPermission)
       }
       let activeTicketWorking = activeTickets.contains { ticket in
-        guard let execID = ticket.activeExecutionNodeID else { return ticket.dispatchedAt != nil }
+        guard !ticket.isUnreported, let execID = ticket.activeExecutionNodeID else { return false }
         let state = fleetStore.snapshot(for: execID)?.state
-        if state == .working || state == .starting { return true }
-        return ticket.dispatchedAt != nil && state != .failed && state != .stopped
-          && state != .interrupted
+        return state == .working || state == .starting
       }
       let canonicalLifecycle = nodeID.flatMap { fleetStore.snapshot(for: $0)?.state }
       let effectiveLifecycle: AgentLifecycleState? = {
@@ -1836,6 +1841,7 @@ public final class ApplicationServices: ObservableObject {
         let folder = sidebarSections.sectionID(forBot: entry.profile.id)
           .flatMap { sidebarSections.section(id: $0)?.name }
         let trimmedRole = entry.profile.role.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queuedCount = entry.nodeID.map { messageQueue.pendingVisibleCount(agentID: $0) } ?? 0
         return BotControlSummary(
           profileID: entry.profile.id,
           name: entry.profile.name,
@@ -1847,7 +1853,8 @@ public final class ApplicationServices: ObservableObject {
           provider: entry.profile.provider.rawValue,
           model: entry.profile.model,
           nodeID: entry.nodeID,
-          presence: entry.needsYou ? "needs-you" : entry.presence.rawValue
+          presence: entry.needsYou ? "needs-you" : entry.presence.rawValue,
+          queuedPromptCount: queuedCount > 0 ? queuedCount : nil
         )
       })
   }
@@ -1961,17 +1968,118 @@ public final class ApplicationServices: ObservableObject {
   /// `hiddenContext`, when given, reaches the bot with this turn only and is not shown in the
   /// chat, e.g. the channel header on a message relayed from Telegram.
   func controlSendPrompt(
-    to target: String, prompt: String, hiddenContext: String? = nil
+    to target: String, prompt: String, hiddenContext: String? = nil, queueIfBusy: Bool = true
   ) async throws -> BotOpenOutput {
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw ToolRegistryError.invalidInput("Bot prompt cannot be empty") }
     let opened = try await controlOpenBot(target)
-    if let hiddenContext {
-      try await sendPrompt(agentID: opened.agentID, prompt: text, hiddenContext: hiddenContext)
-    } else {
-      try await sendPrompt(agentID: opened.agentID, prompt: text)
+    if queueIfBusy, hiddenContext == nil {
+      let currentState = await queuedAgentState(opened.agentID)
+      if Self.isAgentBusyForQueuedPrompt(currentState)
+        || messageQueue.hasPending(agentID: opened.agentID)
+      {
+        return try enqueueBotPrompt(opened: opened, text: text)
+      }
     }
-    return opened
+    do {
+      if let hiddenContext {
+        try await sendPrompt(agentID: opened.agentID, prompt: text, hiddenContext: hiddenContext)
+      } else {
+        try await sendPrompt(agentID: opened.agentID, prompt: text)
+      }
+      var result = opened
+      result.queued = false
+      return result
+    } catch RuntimeError.invalidTransition(let from, _)
+      where queueIfBusy && hiddenContext == nil && from != .stopped && from != .failed
+    {
+      return try enqueueBotPrompt(opened: opened, text: text)
+    }
+  }
+
+  nonisolated static func isAgentBusyForQueuedPrompt(_ state: AgentLifecycleState?) -> Bool {
+    switch state {
+    case .starting, .working, .waitingPermission, .waitingUser:
+      return true
+    case .created, .idle, .done, .failed, .interrupted, .stopped, nil:
+      return false
+    }
+  }
+
+  private func enqueueBotPrompt(opened: BotOpenOutput, text: String) throws -> BotOpenOutput {
+    guard messageQueue.enqueue(agentID: opened.agentID, text: text) else {
+      throw ToolRegistryError.invalidInput(
+        messageQueue.errors[opened.agentID] ?? "The follow-up could not be saved. Please retry.")
+    }
+    let pendingCount = messageQueue.pendingVisibleCount(agentID: opened.agentID)
+    let position = max(1, pendingCount)
+    let statusMessage: String
+    if messageQueue.paused.contains(opened.agentID) {
+      statusMessage =
+        "Queued (#\(position)) for \(opened.name) — queue is paused; resume in chat to send."
+    } else {
+      statusMessage =
+        "Queued (#\(position)) for \(opened.name) — will run automatically once its current reply finishes."
+    }
+    return BotOpenOutput(
+      profileID: opened.profileID,
+      agentID: opened.agentID,
+      name: opened.name,
+      openedExisting: opened.openedExisting,
+      queued: true,
+      queuePosition: position,
+      pendingCount: pendingCount,
+      message: statusMessage
+    )
+  }
+
+  private func canonicalAgentID(forBotProfileID profileID: UUID) -> UUID? {
+    store.activeCanvas.nodes.first {
+      $0.agentDefinition?.profileID == profileID && !office.boundSessionIDs.contains($0.id)
+    }?.id
+  }
+
+  func controlBotQueueList(_ target: String) throws -> BotQueueListOutput {
+    let profile = try resolveControlBot(target)
+    guard let agentID = canonicalAgentID(forBotProfileID: profile.id) else {
+      return BotQueueListOutput(
+        profileID: profile.id, agentID: nil, name: profile.name, paused: false, items: [])
+    }
+    let items = messageQueue.visibleMessages(agentID: agentID).enumerated().map { index, item in
+      BotQueuedPromptItem(id: item.id, position: index + 1, prompt: item.text)
+    }
+    return BotQueueListOutput(
+      profileID: profile.id,
+      agentID: agentID,
+      name: profile.name,
+      paused: messageQueue.paused.contains(agentID),
+      items: items
+    )
+  }
+
+  func controlBotQueueCancel(_ input: BotQueueCancelInput) throws -> BotQueueCancelOutput {
+    let profile = try resolveControlBot(input.bot)
+    guard let agentID = canonicalAgentID(forBotProfileID: profile.id) else {
+      return BotQueueCancelOutput(
+        profileID: profile.id, agentID: nil, name: profile.name, removedCount: 0,
+        remainingCount: 0)
+    }
+    let removedCount: Int
+    if let messageID = input.messageID {
+      let before = messageQueue.pendingVisibleCount(agentID: agentID)
+      messageQueue.remove(agentID: agentID, messageID: messageID)
+      let after = messageQueue.pendingVisibleCount(agentID: agentID)
+      removedCount = max(0, before - after)
+    } else {
+      removedCount = messageQueue.clearVisible(agentID: agentID)
+    }
+    return BotQueueCancelOutput(
+      profileID: profile.id,
+      agentID: agentID,
+      name: profile.name,
+      removedCount: removedCount,
+      remainingCount: messageQueue.pendingVisibleCount(agentID: agentID)
+    )
   }
 
   func controlSendPrompt(toSession sessionID: UUID, prompt: String) async throws

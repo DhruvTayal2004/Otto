@@ -1,6 +1,12 @@
 import Foundation
 import OttoModels
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 public struct WorktreeHandle: Codable, Sendable, Equatable {
   public var branch: String
   public var path: String
@@ -52,6 +58,7 @@ public enum WorktreeError: Error, LocalizedError, Sendable {
   case git(String)
   case dirty(String)
   case unsafePath(String)
+  case activeBuild(String)
   case conflict([String])
   case noCommits(String)
 
@@ -59,6 +66,8 @@ public enum WorktreeError: Error, LocalizedError, Sendable {
     switch self {
     case .git(let message): "Git worktree operation failed: \(message)"
     case .dirty(let path): "Worktree has uncommitted changes and was retained: \(path)"
+    case .activeBuild(let path):
+      "Worktree has a build lock or protected source snapshot and was retained: \(path)"
     case .unsafePath(let path): "Refusing unsafe worktree path: \(path)"
     case .conflict(let paths):
       "Worker worktrees overlap and require user resolution: \(paths.joined(separator: ", "))"
@@ -201,7 +210,140 @@ public actor GitWorktreeManager {
   public func cleanup(_ handle: WorktreeHandle) throws {
     try validateManagedPath(handle)
     if try isDirty(handle) { throw WorktreeError.dirty(handle.path) }
+    let buildLock = URL(fileURLWithPath: handle.path).appending(path: ".build/.lock")
+    guard !Self.hasLiveBuildLock(at: buildLock, fileManager: .default),
+      !Self.hasSourceSnapshot(in: buildLock.deletingLastPathComponent(), fileManager: .default)
+    else {
+      throw WorktreeError.activeBuild(handle.path)
+    }
+    _ = removeBuildDirectoryIfPresent(at: URL(fileURLWithPath: handle.path, isDirectory: true))
     try runGit(["worktree", "remove", handle.path], at: repository)
+  }
+
+  /// Removes a managed worktree's `.build` directory if present and not locked by a live build,
+  /// returning the number of reclaimed bytes. Leaves all source files and git metadata untouched.
+  @discardableResult
+  public func pruneBuildDirectory(in handle: WorktreeHandle) throws -> UInt64 {
+    try validateManagedPath(handle)
+    return removeBuildDirectoryIfPresent(at: URL(fileURLWithPath: handle.path, isDirectory: true))
+  }
+
+  private func removeBuildDirectoryIfPresent(at worktreeURL: URL) -> UInt64 {
+    let fileManager = FileManager.default
+    let buildURL = worktreeURL.appending(path: ".build", directoryHint: .isDirectory)
+    guard
+      let attrs = try? fileManager.attributesOfItem(atPath: buildURL.path),
+      let type = attrs[.type] as? FileAttributeType,
+      type == .typeDirectory
+    else { return 0 }
+
+    let lockURL = buildURL.appending(path: ".lock")
+    if Self.hasLiveBuildLock(at: lockURL, fileManager: fileManager)
+      || Self.hasSourceSnapshot(in: buildURL, fileManager: fileManager)
+    {
+      return 0
+    }
+
+    let bytes = Self.directoryByteSize(at: buildURL, fileManager: fileManager)
+    guard !Self.hasLiveBuildLock(at: lockURL, fileManager: fileManager),
+      !Self.hasSourceSnapshot(in: buildURL, fileManager: fileManager)
+    else { return 0 }
+    do {
+      try fileManager.removeItem(at: buildURL)
+      return bytes
+    } catch {
+      Self.makeWritableTree(at: buildURL, fileManager: fileManager)
+      do {
+        try fileManager.removeItem(at: buildURL)
+        return bytes
+      } catch {
+        return 0
+      }
+    }
+  }
+
+  private static func hasSourceSnapshot(in buildURL: URL, fileManager: FileManager) -> Bool {
+    (try? fileManager.attributesOfItem(atPath: buildURL.appending(path: "swift-source.nosync").path))
+      != nil
+  }
+
+  private static func hasLiveBuildLock(at lockURL: URL, fileManager: FileManager) -> Bool {
+    if (try? fileManager.attributesOfItem(atPath: lockURL.path)[.type]) as? FileAttributeType
+      == .typeSymbolicLink
+    {
+      return true
+    }
+    let pidFileURL: URL
+    if let type = (try? fileManager.attributesOfItem(atPath: lockURL.path)[.type])
+      as? FileAttributeType,
+      type == .typeDirectory
+    {
+      pidFileURL = lockURL.appending(path: "pid")
+    } else if fileManager.fileExists(atPath: lockURL.path) {
+      pidFileURL = lockURL
+    } else {
+      return false
+    }
+    guard
+      let raw = try? String(contentsOf: pidFileURL, encoding: .utf8),
+      let pid = pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+      pid > 0
+    else { return true }
+    return kill(pid, 0) == 0 || errno == EPERM
+  }
+
+  private static func directoryByteSize(at url: URL, fileManager: FileManager) -> UInt64 {
+    var total: UInt64 = 0
+    let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+    guard
+      let enumerator = fileManager.enumerator(
+        at: url,
+        includingPropertiesForKeys: keys,
+        options: []
+      )
+    else { return 0 }
+    for case let itemURL as URL in enumerator {
+      guard let values = try? itemURL.resourceValues(forKeys: Set(keys)) else { continue }
+      if values.isSymbolicLink == true {
+        enumerator.skipDescendants()
+        continue
+      }
+      if values.isRegularFile == true, let size = values.fileSize, size > 0 {
+        total += UInt64(size)
+      }
+    }
+    return total
+  }
+
+  private static func makeWritableTree(at url: URL, fileManager: FileManager) {
+    func ensureWritable(_ item: URL, isDirectory: Bool) {
+      guard
+        let attrs = try? fileManager.attributesOfItem(atPath: item.path),
+        let permissions = attrs[.posixPermissions] as? NSNumber
+      else { return }
+      let mode = permissions.uint16Value
+      let needed: UInt16 = isDirectory ? 0o700 : 0o200
+      if (mode & needed) != needed {
+        try? fileManager.setAttributes([.posixPermissions: mode | needed], ofItemAtPath: item.path)
+      }
+    }
+    ensureWritable(url, isDirectory: true)
+    if let enumerator = fileManager.enumerator(
+      at: url,
+      includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+      options: []
+    ) {
+      for case let item as URL in enumerator {
+        guard
+          let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        else { continue }
+        if values.isSymbolicLink == true {
+          enumerator.skipDescendants()
+          continue
+        }
+        ensureWritable(item, isDirectory: values.isDirectory == true)
+      }
+    }
   }
 
   private func validateManagedPath(_ handle: WorktreeHandle) throws {

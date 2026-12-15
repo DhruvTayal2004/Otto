@@ -185,4 +185,74 @@ struct AccountCatalogIsolationTests {
     await store.load(.codex)?.value
     #expect(store.catalog(for: .codex)?.first?.id == "fresh")
   }
+
+  @Test func voiceDoesNotLoopOnEmptyCatalogs() async {
+    let store = ProviderModelCatalogStore()
+    var calls = 0
+    store.discover = { _, _ in
+      calls += 1
+      return nil
+    }
+    await store.warmForVoice(.kimi)?.value
+    for _ in 0..<10 { await store.warmForVoice(.kimi)?.value }
+    #expect(calls == 1)
+    await store.warmForVoice(.cursor)?.value
+    await store.warmForVoice(.kimi, now: Date().addingTimeInterval(61))?.value
+    #expect(calls == 3)
+    await store.load(.kimi)?.value
+    #expect(calls == 4)
+    store.invalidate()
+    await store.warmForVoice(.kimi)?.value
+    #expect(calls == 5)
+  }
+
+  @Test("Empty discovery results are not cached for 300s and retry on next load")
+  func emptyDiscoveryRetriesWithoutForce() async {
+    let store = ProviderModelCatalogStore()
+    var calls = 0
+    store.discover = { _, _ in
+      calls += 1
+      return calls == 1 ? nil : [AgentModel(id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra")]
+    }
+
+    await store.load(.codex)?.value
+    #expect(calls == 1)
+    #expect(store.catalog(for: .codex) == [])
+
+    // A non-forced load retries immediately because the previous result was empty.
+    await store.load(.codex)?.value
+    #expect(calls == 2)
+    #expect(store.catalog(for: .codex)?.first?.id == "gpt-6.3-astra")
+
+    // Once a non-empty catalog is cached, a non-forced load reuses it without calling discover.
+    await store.load(.codex)?.value
+    #expect(calls == 2)
+
+    // Explicit force: true still refreshes a non-empty cached catalog.
+    await store.load(.codex, force: true)?.value
+    #expect(calls == 3)
+  }
+
+  @Test("Concurrent picker refresh requests share one account-specific discovery")
+  func simultaneousRefreshIsDeduplicated() async {
+    let store = ProviderModelCatalogStore()
+    let accountID = UUID()
+    var continuation: CheckedContinuation<[AgentModel]?, Never>?
+    var calls = 0
+    store.accountEnvironment = { _, _ in ["CODEX_HOME": "isolated"] }
+    store.discover = { _, environment in
+      calls += 1
+      #expect(environment["CODEX_HOME"] == "isolated")
+      return await withCheckedContinuation { continuation = $0 }
+    }
+    let first = store.load(.codex, accountID: accountID, force: true)
+    while continuation == nil { await Task.yield() }
+    let second = store.load(.codex, accountID: accountID, force: true)
+    #expect(second == nil)
+    #expect(calls == 1)
+    continuation?.resume(returning: [AgentModel(id: "fresh", displayName: "Fresh")])
+    await first?.value
+    #expect(store.catalog(for: .codex, accountID: accountID)?.first?.id == "fresh")
+    #expect(store.catalog(for: .codex) == nil)
+  }
 }

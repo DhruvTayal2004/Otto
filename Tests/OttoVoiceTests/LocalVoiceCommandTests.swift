@@ -267,6 +267,64 @@ struct LocalVoiceCommandTests {
     #expect(await capture.last(tool: "surface.set")?["surface"] == "chat")
   }
 
+  @Test("Queued bot.send_prompt surfaces queue confirmation message instead of generic prompted")
+  func queuedBotPromptSurfacesQueueConfirmation() async throws {
+    struct QueuedBotPromptProbe: OttoTool {
+      static let definition = ToolDefinition(
+        name: "bot.send_prompt", description: "queued probe",
+        inputSchema: .objectSchema(
+          properties: ["bot": .stringSchema(), "prompt": .stringSchema()],
+          required: ["bot", "prompt"]),
+        outputSchema: .objectSchema(), requiredScopes: [], riskLevel: .reversible)
+      struct Input: Codable, Sendable {
+        let bot: String
+        let prompt: String
+      }
+      struct Output: Codable, Sendable {
+        let queued: Bool
+        let queuePosition: Int
+        let pendingCount: Int
+        let message: String
+      }
+      func call(_ input: Input, context: ToolContext) async throws -> Output {
+        Output(
+          queued: true,
+          queuePosition: 1,
+          pendingCount: 1,
+          message:
+            "Queued (#1) for \(input.bot) — will run automatically once its current reply finishes."
+        )
+      }
+    }
+
+    let registry = ToolRegistry()
+    try await registry.register(QueuedBotPromptProbe())
+    let router = LocalVoiceCommandRouter(
+      registry: registry,
+      context: ToolContext(actorID: "voice-queue", scopes: Set(ToolScope.allCases), source: .voice)
+    )
+    await router.updateContext(
+      VoiceContext(
+        activeCanvas: VoiceCanvasContext(
+          id: UUID(), name: "Workspace", workspace: "/tmp/local-voice-queue", layout: .freeform),
+        nodes: [],
+        bots: [
+          VoiceBotContext(
+            id: UUID(), name: "Taz", handle: "taz", jobTitle: "Planner", nodeID: nil)
+        ]
+      ))
+
+    let outcome = try await router.execute("Tell Taz to follow up after the tests")
+    #expect(
+      outcome
+        == .completed(
+          toolName: "bot.send_prompt",
+          confirmation:
+            "Queued (#1) for Taz — will run automatically once its current reply finishes."
+        )
+    )
+  }
+
   @Test("Spoken relay continues an agent whose transport had just closed")
   func relayContinuesExitedAgent() async throws {
     // A waiting agent whose one-shot CLI closed its PTY a beat before the exit event lands:

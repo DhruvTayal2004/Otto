@@ -6,15 +6,33 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
-### Fixed
+## 0.2.24 — 2026-12-15
 
-- **Bots and agents can reliably create and update automations.** `routine.create` and `routine.update` now default engine-managed fields (such as timestamps, revision, and timezone), accept both wrapped and top-level routine payloads, and report the exact missing field name if an input is incomplete (issue #190).
-- **Scheduled automations no longer fail when their bot is mid-reply.** If a routine fires while its target bot is already working on a chat turn, Otto now records "agent busy" and queues the run to start automatically once the bot finishes instead of failing with an invalid state transition (issue #191).
-- **Sidebar usage rings clear automatically after a quota resets.** OpenCode and other providers no longer stay stuck at 0% remaining once the reported reset time passes or a subsequent run on the same account succeeds (issue #183).
-- **Voice stays listening when you switch spaces.** Switching to another space during an active voice conversation now cleanly hands off the microphone to the new space and records a visible switch note instead of going silent (issue #184).
-- **Pages opened by voice or agents load on the first attempt.** `browser.open` and `browser.open_tab` now start loading the page immediately, surface load failures instead of silently reporting success, keep browser updates flowing without waiting on bookmark import, and prefer your shared browser over agent-owned browsers (issue #177).
-- **Voice works reliably with Otto Harness and OpenCode.** `agent.spawn` now accepts "Otto Harness" and other provider aliases, OpenCode 2.x errors (such as OpenRouter 402 credit limits) surface their real message instead of a generic failure, and voice retries loading missing model catalogues for installed harnesses (issue #199). Thanks to Dhruv Tayal (DhruvTayal2004) for PR #200.
-- **Local voice no longer hangs in "thinking" or launches logged out.** The local Claude voice assistant now inherits Otto's signed-in Claude account folder and recovers automatically with a 60-second silence watchdog if the helper process stalls or exits (issues #178, #186). Thanks to Dhruv Tayal (DhruvTayal2004) for PR #198.
+### New
+
+- **Queue follow-ups while a bot is working.** Add messages without interrupting the current reply, inspect or cancel queued requests, and keep them across restarts. If a delivery cannot be confirmed, Otto pauses the queue for verification instead of blindly sending it again (issue #201).
+- **Connect to Ollama from Models settings.** Pick the local preset and discover installed models without entering an API key. Unauthenticated local configurations no longer reuse credentials saved for another server (issue #193).
+- **See and safely reclaim build-cache storage.** Settings includes cache usage and cleanup controls. Maintenance protects active builds, source snapshots and worktrees in use (issue #179).
+
+### Improved
+
+- **Smoother space switching and quieter overlays.** Space changes move filesystem work away from the UI, and the dock and notch avoid unnecessary refreshes. Passive, stopped or unreported work no longer appears as an actively running bot.
+- **More reliable Codex model selection.** Otto selects the newest suitable installed CLI, refreshes the selected account's model catalogue, and bounds version probes so an unresponsive launcher cannot hang the picker.
+- **Stronger recovery for delegated work.** Worker results and recorded spend share durable checkpoints. Save failures stop progress visibly, and interrupted work is not blindly replayed. Provider compatibility checks now cover upstream CLI contracts and saved-state recovery.
+
+### Chat and automation fixes
+
+- **Late Telegram replies stay connected to the original request.** The queue reserves its late-answer handoff before sending the status update, and a delayed response cannot restart following after disconnection.
+- **Paste screenshots directly into bot chats.** Image-only clipboards now enable macOS Paste and reach Otto's image attachment handler. Screenshot drops, promised files and Side Dock paste are handled across the chat composers.
+- **Create and update automations more reliably.** Agents can omit engine-managed fields, use wrapped or top-level routine inputs, and see the exact missing field when an input is incomplete (issue #190). Scheduled work waits for a busy bot instead of failing immediately (issue #191).
+- **Usage rings recover after quota resets.** Stale exhausted-quota notices clear when their reset time passes or the same account succeeds on a later run (issue #183).
+
+### Voice and browser fixes
+
+- **Voice recovers from sleep and audio changes.** Microphone startup, wake recovery and space switching are coordinated so stale operations cannot disconnect a newer session. Listening appears only after the microphone starts (issues #184, #204).
+- **Voice approvals appear, and busy agents can be redirected.** Confirmation-gated actions show Allow/Deny controls. Agents accept an explicit mid-run interrupt, including a fallback when a provider ignores the first interrupt (issues #203, #205).
+- **Local voice and additional harnesses recover more reliably.** Claude voice inherits the selected account environment and recovers from stalled helpers (issues #178, #186). Otto Harness aliases and OpenCode errors are handled correctly, with missing voice catalogues retried (issue #199). Thanks to Dhruv Tayal (DhruvTayal2004) for PRs #198 and #200.
+- **Agent-opened browser pages start loading immediately.** Browser tools surface load failures, keep updates flowing during bookmark import, and prefer the shared browser for voice requests (issue #177).
 
 ## 0.2.23 — 2026-12-10
 

@@ -22,7 +22,9 @@ struct AgentMessageQueueTests {
           MainActor.assertIsolated()
           if self.waits { await withCheckedContinuation { self.gate = $0 } }
           try Task.checkCancellation()
-          if self.rejects { throw CocoaError(.fileReadUnknown) }
+          if self.rejects {
+            throw AgentMessageQueue.DeliveryError.notAccepted("Rejected before send")
+          }
           self.sent.append(text)
           self.state = .working
         })
@@ -186,4 +188,167 @@ struct AgentMessageQueueTests {
     p.gate?.resume()
     try await settle { q.messages[id]?.count == 2 }
   }
+
+  @Test func failedDurableAdmissionNeverDispatchesOrLosesDraft() async throws {
+    let id = UUID()
+    var sent = false
+    let q = AgentMessageQueue(
+      url: URL(fileURLWithPath: "/unused/queue.json"), state: { _ in .done },
+      send: { _, _ in sent = true },
+      write: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+    #expect(!q.enqueue(agentID: id, text: "Keep this draft"))
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(!sent)
+    #expect(q.visibleMessages(agentID: id).isEmpty)
+    #expect(q.errors[id] != nil)
+  }
+
+  @Test func failedClaimCheckpointStopsBeforeProviderIsCalled() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appending(path: "queue.json")
+    let id = UUID()
+    let provider = Provider()
+    var sent = false
+    var writes = 0
+    let q = AgentMessageQueue(
+      url: url, state: { _ in provider.state }, send: { _, _ in sent = true },
+      write: { data, url in
+        writes += 1
+        if writes == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+      })
+    #expect(q.enqueue(agentID: id, text: "First"))
+    provider.state = .done
+    q.observe(agentID: id, state: .done)
+    try await settle { q.errors[id] != nil }
+    #expect(!sent)
+    #expect(q.messages[id]?.map(\.text) == ["First"])
+    let restored = AgentMessageQueue(url: url, state: { _ in .done }, send: { _, _ in })
+    #expect(restored.messages[id]?.map(\.text) == ["First"])
+    #expect(restored.uncertainMessageIDs.isEmpty)
+  }
+
+  @Test func acceptedDeliveryWithFailedCleanupIsNotReplayedAfterRestart() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appending(path: "queue.json")
+    let id = UUID()
+    var sends = 0
+    var writes = 0
+    let q = AgentMessageQueue(
+      url: url, state: { _ in .done }, send: { _, _ in sends += 1 },
+      write: { data, url in
+        writes += 1
+        if writes == 3 { throw CocoaError(.fileWriteOutOfSpace) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+      })
+    #expect(q.enqueue(agentID: id, text: "May have run"))
+    try await settle { q.errors[id] != nil }
+    #expect(sends == 1)
+    let restored = AgentMessageQueue(
+      url: url, state: { _ in .done }, send: { _, _ in sends += 1 })
+    #expect(restored.uncertainMessageIDs.count == 1)
+    restored.resume(id)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(sends == 1)
+    #expect(restored.paused.contains(id))
+    #expect(restored.errors[id]?.contains("may already have been accepted") == true)
+    restored.remove(agentID: id, messageID: try #require(restored.messages[id]?.first?.id))
+    #expect(restored.uncertainMessageIDs.isEmpty)
+  }
+
+  @Test func corruptQueueIsPreservedAndRejectsNewAdmission() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let url = root.appending(path: "queue.json")
+    let corrupt = Data("{broken".utf8)
+    try corrupt.write(to: url)
+    var sent = false
+    let q = AgentMessageQueue(url: url, state: { _ in .done }, send: { _, _ in sent = true })
+    #expect(q.persistenceError != nil)
+    #expect(!q.enqueue(agentID: UUID(), text: "New work"))
+    #expect(try Data(contentsOf: url) == corrupt)
+    #expect(!sent)
+  }
+
+  @Test func legacyQueueLoadsAndFailedCancellationKeepsTheEntry() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let url = root.appending(path: "queue.json")
+    let id = UUID()
+    let message = AgentMessageQueue.Message(id: UUID(), text: "Legacy")
+    try JSONEncoder().encode([id: [message]]).write(to: url)
+    let q = AgentMessageQueue(
+      url: url, state: { _ in .done }, send: { _, _ in },
+      write: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+    #expect(q.messages[id] == [message])
+    q.remove(agentID: id, messageID: message.id)
+    #expect(q.messages[id] == [message])
+    #expect(q.clearVisible(agentID: id) == 0)
+    #expect(q.messages[id] == [message])
+  }
+
+  @Test func ambiguousProviderErrorRequiresVerificationInsteadOfRetry() async throws {
+    let id = UUID()
+    var sends = 0
+    let q = AgentMessageQueue(
+      state: { _ in .done },
+      send: { _, _ in
+        sends += 1
+        throw CocoaError(.fileReadUnknown)
+      })
+    #expect(q.enqueue(agentID: id, text: "Possibly accepted"))
+    try await settle { q.errors[id] != nil }
+    q.resume(id)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(sends == 1)
+    #expect(q.uncertainMessageIDs.count == 1)
+  }
+
+  @Test func cancellationAfterAcceptanceCannotReplayAutomatically() async throws {
+    let id = UUID()
+    var sends = 0
+    let q = AgentMessageQueue(
+      state: { _ in .done },
+      send: { _, _ in
+        sends += 1
+        throw CancellationError()
+      })
+    #expect(q.enqueue(agentID: id, text: "Accepted before cancellation"))
+    try await settle { q.paused.contains(id) }
+    let messageID = try #require(q.messages[id]?.first?.id)
+    q.remove(agentID: UUID(), messageID: messageID)
+    #expect(q.uncertainMessageIDs.contains(messageID))
+    q.resume(id)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(sends == 1)
+    #expect(q.uncertainMessageIDs.count == 1)
+  }
+
+  @Test func deniedQueueReadCannotOverwriteSavedWorkAfterPermissionReturns() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+      try? FileManager.default.removeItem(at: root)
+    }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let url = root.appending(path: "queue.json")
+    let id = UUID()
+    let saved = try JSONEncoder().encode([
+      id: [AgentMessageQueue.Message(id: UUID(), text: "Saved")]
+    ])
+    try saved.write(to: url)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+    let q = AgentMessageQueue(url: url, state: { _ in .done }, send: { _, _ in })
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    #expect(q.persistenceError != nil)
+    #expect(!q.enqueue(agentID: id, text: "New work"))
+    #expect(try Data(contentsOf: url) == saved)
+  }
+
 }

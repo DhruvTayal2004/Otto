@@ -1,0 +1,44 @@
+name: Provider compatibility and recovery
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/provider-protocol-canary.py
+      - scripts/test-provider-protocol-canary.py
+      - .github/workflows/provider-compatibility.yml
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Select Swift toolchain
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - name: Test the bounded protocol probe
+        run: python3 scripts/test-provider-protocol-canary.py
+      - name: Install newest upstream CLIs without credentials
+        run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/otto-cli-canary" @openai/codex@latest @anthropic-ai/claude-code@latest
+      - name: Check upstream initialization contracts without inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm list --prefix "$RUNNER_TEMP/otto-cli-canary" --depth=0
+          python3 scripts/provider-protocol-canary.py \
+            --codex "$RUNNER_TEMP/otto-cli-canary/node_modules/.bin/codex" \
+            --claude "$RUNNER_TEMP/otto-cli-canary/node_modules/.bin/claude"
+      - name: Check adapter contracts, legacy migration and restart restoration
+        env:
+          CI: "1"
+        run: scripts/otto-swift test -Xswiftc -warnings-as-errors --filter 'LiveModelCatalogTests|ProviderAdapterTests|SQLiteWorkspaceStoreTests|AgentSendPromptRedirectTests|VoiceSleepAndListeningTests'

@@ -407,6 +407,30 @@ struct OfficeToolsTests {
     #expect(xml.contains(#"<w:numId w:val="1"/>"#))
     #expect(xml.contains(#"<w:numId w:val="2"/>"#))
   }
+
+  @Test("sheet.set_cells uses a Gemini-safe array schema and accepts both array and map inputs")
+  func sheetSetCellsSchemaAndDecoding() throws {
+    let schema = SheetSetCellsTool.definition.inputSchema
+    let cellsSchema = try #require(schema["properties"]?["cells"])
+    #expect(cellsSchema["type"]?.stringValue == "array")
+    #expect(cellsSchema["additionalProperties"] == nil)
+
+    let fromArray = try JSONDecoder().decode(
+      SheetSetCellsInput.self,
+      from: Data(
+        #"{"doc":"Budget","cells":[{"cell":"A1","value":"Month"},{"cell":"B2","value":"1200"}],"tab":"2026"}"#
+          .utf8))
+    #expect(fromArray.doc == "Budget")
+    #expect(fromArray.tab == "2026")
+    #expect(fromArray.cells == ["A1": "Month", "B2": "1200"])
+
+    let fromMap = try JSONDecoder().decode(
+      SheetSetCellsInput.self,
+      from: Data(#"{"doc":"Budget","cells":{"A1":"Month","B2":"1200"}}"#.utf8))
+    #expect(fromMap.doc == "Budget")
+    #expect(fromMap.tab == nil)
+    #expect(fromMap.cells == ["A1": "Month", "B2": "1200"])
+  }
 }
 
 /// What Otto handed the provider as hidden context, turn by turn.

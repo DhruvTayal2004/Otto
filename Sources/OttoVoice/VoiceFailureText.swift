@@ -18,7 +18,9 @@ public enum VoiceFailureText {
     switch error.ottoFailureKind {
     case .agentTransportClosed?, .agentStopped?: return transportClosedMessage
     case .agentNotFound?: return "That agent is no longer open."
-    case .agentBusy?: return "That agent is busy. Try again in a moment."
+    case .agentBusy?:
+      return
+        "That agent is busy with its current step. Call agent.send_prompt with interrupt: true to redirect it now, or wait for it to finish."
     case .agentLaunchFailed?: return "The agent could not start. Try again."
     case nil: break
     }
@@ -29,8 +31,9 @@ public enum VoiceFailureText {
       case .invalidInput(let message):
         // Authored for people by the tool itself ("Focus an agent node first…").
         return message
-      case .confirmationRequired:
-        return "That action requires confirmation first."
+      case .confirmationRequired(let name):
+        return
+          "'\(name)' requires confirmation first, and no confirmation prompt is available here."
       case .missingScopes, .interactionDenied, .unknownTool, .duplicateTool:
         return "Otto can't do that from voice."
       }

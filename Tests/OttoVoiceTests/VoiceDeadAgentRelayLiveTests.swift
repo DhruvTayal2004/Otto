@@ -232,9 +232,13 @@ private struct LiveVoiceFixture {
 
   /// A real terminal shell told to `exit`: the PTY closes and the supervisor records STOPPED.
   func openExitedTerminal() async throws -> UUID {
+    let shell = URL(fileURLWithPath: root).appending(path: "fixture-shell")
+    try "#!/bin/sh\nunset ENV BASH_ENV\nexec /bin/sh\n".write(
+      to: shell, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
     let output = try await registry.call(
       name: "terminal.open",
-      input: .object(["x": .number(0), "y": .number(0)]),
+      input: .object(["x": .number(0), "y": .number(0), "shell": .string(shell.path)]),
       context: context
     )
     let terminalID = try #require(
@@ -349,5 +353,5 @@ private func waitUntil(
     if await condition() { return }
     try await Task.sleep(for: .milliseconds(20))
   }
-  Issue.record("Timed out waiting for \(description)")
+  throw RuntimeError.launchFailed("Timed out waiting for \(description)")
 }

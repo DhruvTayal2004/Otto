@@ -165,6 +165,8 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
   private var soundGate = VoiceInputSoundGate()
   private var inputPreRoll: [Data] = []
   private var inputPreRollBytes = 0
+  private var configChangeObserver: NSObjectProtocol?
+  private var configRecoveryScheduled = false
 
   private static let speechRMSFloor = 0.025
   // A click or trackpad tap can span a couple of audio callbacks. Requiring a continuous run of
@@ -180,6 +182,15 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
       channels: 1
     )!
     // Deliberately no graph work here: see `preparePlaybackGraph`.
+  }
+
+  deinit {
+    if let observer = lock.withLock({ () -> NSObjectProtocol? in
+      defer { configChangeObserver = nil }
+      return configChangeObserver
+    }) {
+      NotificationCenter.default.removeObserver(observer)
+    }
   }
 
   /// Replaces the audio engine wholesale. Toggling voice processing off and on again across
@@ -251,15 +262,25 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
 
   public func startInput(_ handler: @escaping @Sendable (Data) -> Void) async throws {
     guard await authorizer.requestAccess() else { throw VoiceAudioError.microphoneDenied }
+    try Task.checkCancellation()
 
-    let needsSetup = lock.withLock {
+    let alreadyInstalled = lock.withLock {
       inputHandler = handler
-      guard !tapInstalled else { return false }
+      guard !tapInstalled else { return true }
       // Reserve setup so a concurrent caller cannot install a second tap.
       tapInstalled = true
-      return true
+      return false
     }
-    guard needsSetup else { return }
+    if alreadyInstalled {
+      let needsRestart = try await performAudioOperation { !self.engine.isRunning }
+      guard needsRestart else { return }
+      try await performAudioOperation { [self] in
+        self.teardownEngineForRestart()
+        try self.preparePlaybackGraph()
+        try self.installInputGraph()
+      }
+      return
+    }
 
     do {
       try await performAudioOperation { [self] in
@@ -371,6 +392,7 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
         self.engine.prepare()
         // Never hold `lock` here: Core Audio can synchronously invoke the sink while starting.
         try self.engine.start()
+        self.observeEngineConfigurationChanges()
       }
     } catch let error as VoiceAudioError {
       throw error
@@ -453,6 +475,13 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
 
   public func stop() async {
     await performAudioOperation {
+      if let observer = self.lock.withLock({ () -> NSObjectProtocol? in
+        defer { self.configChangeObserver = nil }
+        self.configRecoveryScheduled = false
+        return self.configChangeObserver
+      }) {
+        NotificationCenter.default.removeObserver(observer)
+      }
       self.stopPlayerIfAttached()
       try? ObjectiveCExceptions.catching { self.engine.stop() }
       if let sink = self.lock.withLock({ () -> AVAudioSinkNode? in
@@ -491,6 +520,80 @@ public final class AVFoundationVoiceAudioTransport: @unchecked Sendable, VoiceAu
       }
       self.resetPlaybackState()
     }
+  }
+
+  /// Stops and replaces the engine while preserving active input handlers for recovery.
+  /// Must run on `audioQueue`.
+  private func teardownEngineForRestart() {
+    if let observer = lock.withLock({ () -> NSObjectProtocol? in
+      defer { configChangeObserver = nil }
+      return configChangeObserver
+    }) {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    stopPlayerIfAttached()
+    try? ObjectiveCExceptions.catching { self.engine.stop() }
+    if let sink = lock.withLock({ () -> AVAudioSinkNode? in
+      defer { self.sinkNode = nil }
+      return self.sinkNode
+    }) {
+      try? ObjectiveCExceptions.catching {
+        self.engine.disconnectNodeInput(sink)
+        self.engine.detach(sink)
+      }
+      try? ObjectiveCExceptions.catching {
+        if self.engine.inputNode.isVoiceProcessingEnabled {
+          try self.engine.inputNode.setVoiceProcessingEnabled(false)
+        }
+      }
+    }
+    rebuildEngine()
+    resetPlaybackState()
+  }
+
+  /// Watches for macOS audio hardware / wake configuration changes and rebuilds the input graph.
+  /// Must run on `audioQueue`.
+  private func observeEngineConfigurationChanges() {
+    let previous = lock.withLock { () -> NSObjectProtocol? in
+      defer { configChangeObserver = nil }
+      return configChangeObserver
+    }
+    if let previous { NotificationCenter.default.removeObserver(previous) }
+    let observedEngine = engine
+    let observer = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: observedEngine,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      let shouldSchedule = self.lock.withLock { () -> Bool in
+        guard self.tapInstalled, self.inputHandler != nil, !self.configRecoveryScheduled else {
+          return false
+        }
+        self.configRecoveryScheduled = true
+        return true
+      }
+      guard shouldSchedule else { return }
+      self.audioQueue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+        guard let self else { return }
+        let stillActive = self.lock.withLock { () -> Bool in
+          self.configRecoveryScheduled = false
+          return self.tapInstalled && self.inputHandler != nil
+        }
+        guard stillActive else { return }
+        self.teardownEngineForRestart()
+        do {
+          try self.preparePlaybackGraph()
+          try self.installInputGraph()
+        } catch {
+          self.lock.withLock {
+            self.tapInstalled = false
+            self.voiceProcessingActive = false
+          }
+        }
+      }
+    }
+    lock.withLock { configChangeObserver = observer }
   }
 
   private func consumeInput(_ input: AVAudioPCMBuffer) {

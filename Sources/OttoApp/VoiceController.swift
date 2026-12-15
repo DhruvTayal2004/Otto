@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import OttoCore
@@ -430,6 +431,10 @@ final class VoiceController: ObservableObject {
   private var commandHoldMonitor: VoicePushToTalkMonitor?
   private var dictateHoldMonitor: VoicePushToTalkMonitor?
   private var cloudMicrophoneEnabled = false
+  private var resumeVoiceAfterWake = false
+  private var resumeMicAfterWake = false
+  private var wakeRecoveryTask: Task<Void, Never>?
+  private var sleepWakeCancellables: Set<AnyCancellable> = []
 
   init(
     registry: ToolRegistry,
@@ -482,7 +487,10 @@ final class VoiceController: ObservableObject {
         source: .voice
       ),
       audioTransport: audioTransport,
-      taskPlanner: OpenAIVoiceTaskPlanner(secrets: secrets)
+      taskPlanner: OpenAIVoiceTaskPlanner(secrets: secrets),
+      confirmationHandler: { toolName, arguments in
+        await Self.requestToolConfirmation(toolName: toolName, arguments: arguments)
+      }
     )
     updatesTask = Task { [weak self, session] in
       for await update in session.updates {
@@ -607,6 +615,7 @@ final class VoiceController: ObservableObject {
       saveNotificationPolicy()
     }
     Task { await reconcileWakeWord() }
+    installSleepWakeObservers()
     let activeWorkspace = workspacePath
     Task { [weak self] in
       let found = await Task.detached(priority: .utility) {
@@ -694,7 +703,7 @@ final class VoiceController: ObservableObject {
         // The launch-time load can miss (slow CLI, not signed in yet) and nothing else asks
         // again, which left voice with only Otto Harness models. Ask again; `load` skips a fresh
         // or running discovery, and a new catalog republishes this context.
-        _ = catalogs.load(provider)
+        _ = catalogs.warmForVoice(provider)
         return nil
       }
       return VoiceHarnessModels(
@@ -1002,6 +1011,110 @@ final class VoiceController: ObservableObject {
     }
   }
 
+  private static func requestToolConfirmation(
+    toolName: String,
+    arguments: JSONValue
+  ) async -> Bool {
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Allow Otto Voice to run \(toolName)?"
+    let summary = confirmationSummary(toolName: toolName, arguments: arguments)
+    alert.informativeText =
+      summary.isEmpty
+      ? "Voice requested a confirmed action that can interact with your Mac or change workspace state."
+      : summary
+    alert.addButton(withTitle: "Allow")
+    alert.addButton(withTitle: "Deny")
+    if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+      return await withCheckedContinuation { continuation in
+        alert.beginSheetModal(for: window) { response in
+          continuation.resume(returning: response == .alertFirstButtonReturn)
+        }
+      }
+    }
+    return alert.runModal() == .alertFirstButtonReturn
+  }
+
+  private nonisolated static func confirmationSummary(
+    toolName: String,
+    arguments: JSONValue
+  ) -> String {
+    guard case .object(let fields) = arguments else { return "" }
+    var details: [String] = []
+    if let label = fields["label"]?.stringValue, !label.isEmpty {
+      details.append("Target: \(label)")
+    }
+    if let app = fields["app"]?.stringValue, !app.isEmpty {
+      details.append("App: \(app)")
+    }
+    if case .bool(true) = fields["headed"] {
+      details.append("Uses real mouse/keyboard input (headed mode).")
+    }
+    return details.joined(separator: "\n")
+  }
+
+  private func installSleepWakeObservers() {
+    let center = NSWorkspace.shared.notificationCenter
+    center.publisher(for: NSWorkspace.willSleepNotification)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        Task { @MainActor [weak self] in
+          await self?.handleSystemWillSleep()
+        }
+      }
+      .store(in: &sleepWakeCancellables)
+    center.publisher(for: NSWorkspace.didWakeNotification)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        Task { @MainActor [weak self] in
+          self?.handleSystemDidWake()
+        }
+      }
+      .store(in: &sleepWakeCancellables)
+  }
+
+  func handleSystemWillSleep() async {
+    wakeRecoveryTask?.cancel()
+    wakeRecoveryTask = nil
+    guard spaceIsActive, isCloudVoiceActive else {
+      resumeVoiceAfterWake = false
+      resumeMicAfterWake = false
+      return
+    }
+    resumeVoiceAfterWake = true
+    resumeMicAfterWake = cloudMicrophoneEnabled
+    pushToTalkHeld = false
+    await stopLocalCapture()
+    await stopVoicePreview()
+    await stopWakeWord(nextStatus: .paused)
+    await session.sleep()
+    releaseCapture(owner: "talk")
+    activeMode = nil
+    cloudMicrophoneEnabled = false
+  }
+
+  func handleSystemDidWake(delay: Duration = .milliseconds(1_500)) {
+    guard spaceIsActive, resumeVoiceAfterWake else { return }
+    let restoreMic = resumeMicAfterWake
+    resumeVoiceAfterWake = false
+    resumeMicAfterWake = false
+    wakeRecoveryTask?.cancel()
+    wakeRecoveryTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self, self.spaceIsActive else { return }
+      self.conversationTrace.append(
+        VoiceTraceEntry(
+          kind: .session,
+          title: "Mac woke from sleep",
+          detail: "Reconnecting voice and restarting microphone."
+        )
+      )
+      await self.connectCloudVoice(microphoneEnabled: restoreMic)
+      await self.reconcileWakeWord()
+    }
+  }
+
   deinit {
     updatesTask?.cancel()
     actionsTask?.cancel()
@@ -1013,6 +1126,7 @@ final class VoiceController: ObservableObject {
     whistleInstallerTask?.cancel()
     parakeetPrewarmTask?.cancel()
     wakeWordTask?.cancel()
+    wakeRecoveryTask?.cancel()
   }
 
   var isMicrophoneActive: Bool {

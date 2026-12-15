@@ -114,6 +114,18 @@ final class ProviderModelCatalogStore: ObservableObject {
     return models
   }
 
+  /// Voice republishes context when discovery completes, even for an empty catalog.
+  /// Back off only this automatic path so opening a picker can still retry immediately.
+  func warmForVoice(_ provider: AgentProvider, now: Date = Date()) -> Task<Void, Never>? {
+    let key = Key(provider: provider, accountID: nil)
+    if catalogs[key]?.isEmpty == true, let last = loadedAt[key],
+      now.timeIntervalSince(last) < 60
+    {
+      return nil
+    }
+    return load(provider)
+  }
+
   /// Starts discovery unless a recent result exists or discovery is already running.
   /// Safe to call from every `onAppear`.
   @discardableResult
@@ -122,7 +134,7 @@ final class ProviderModelCatalogStore: ObservableObject {
   {
     let key = Key(provider: provider, accountID: accountID)
     guard Self.isDiscovered(provider), inFlight[key] == nil else { return nil }
-    if !force, catalogs[key] != nil,
+    if !force, let cached = catalogs[key], !cached.isEmpty,
       let loadedAt = loadedAt[key], Date().timeIntervalSince(loadedAt) < refreshInterval
     {
       return nil

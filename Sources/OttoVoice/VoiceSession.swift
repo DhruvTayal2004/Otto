@@ -8,10 +8,13 @@ import os
 private let voiceSessionLog = Logger(subsystem: "io.openotto.desktop", category: "Voice")
 
 public actor VoiceSession {
+  public typealias ConfirmationHandler = @Sendable (String, JSONValue) async -> Bool
+
   private let registry: ToolRegistry
   private let context: ToolContext
   private let audioTransport: (any VoiceAudioTransport)?
   private let taskPlanner: (any VoiceTaskPlanning)?
+  private let confirmationHandler: ConfirmationHandler?
   private let permissionDefaultsSuiteName: String?
   private var provider: (any VoiceProvider)?
   private var latestContext: VoiceContext?
@@ -21,6 +24,10 @@ public actor VoiceSession {
   private var eventTask: Task<Void, Never>?
   private var audioOutputTask: Task<Void, Never>?
   private var microphoneInputStarted = false
+  private var microphoneStartTask: Task<Void, any Error>?
+  private var connectionID = UUID()
+  private var providerConnected = false
+  private var requiresMicrophoneForListening = false
   private var presentationEnabled = true
   private var delegationTasks: [String: Task<Void, Never>] = [:]
   private var current = VoiceSessionSnapshot()
@@ -59,7 +66,8 @@ public actor VoiceSession {
     audioTransport: (any VoiceAudioTransport)? = nil,
     taskPlanner: (any VoiceTaskPlanning)? = nil,
     notificationPolicy: CompletionNotificationPolicy = CompletionNotificationPolicy(),
-    permissionDefaultsSuiteName: String? = nil
+    permissionDefaultsSuiteName: String? = nil,
+    confirmationHandler: ConfirmationHandler? = nil
   ) {
     self.registry = registry
     self.context = context
@@ -67,6 +75,7 @@ public actor VoiceSession {
     self.taskPlanner = taskPlanner
     self.notificationPolicy = notificationPolicy
     self.permissionDefaultsSuiteName = permissionDefaultsSuiteName
+    self.confirmationHandler = confirmationHandler
     var continuation: AsyncStream<VoiceSessionSnapshot>.Continuation!
     updates = AsyncStream { continuation = $0 }
     stateContinuation = continuation
@@ -82,6 +91,7 @@ public actor VoiceSession {
   }
 
   deinit {
+    microphoneStartTask?.cancel()
     eventTask?.cancel()
     audioOutputTask?.cancel()
     noticeFlushTask?.cancel()
@@ -89,6 +99,9 @@ public actor VoiceSession {
   }
 
   public func connect(provider: any VoiceProvider, microphoneEnabled: Bool = true) async {
+    let connectionID = UUID()
+    self.connectionID = connectionID
+    microphoneStartTask?.cancel()
     eventTask?.cancel()
     cancelDelegations()
     self.provider = provider
@@ -113,11 +126,19 @@ public actor VoiceSession {
       }
     }
     let streamingProvider = provider as? any StreamingVoiceProvider
+    providerConnected = false
+    microphoneInputStarted = false
+    requiresMicrophoneForListening =
+      streamingProvider != nil && microphoneEnabled && audioTransport != nil
     if let streamingProvider { startAudioOutput(provider: streamingProvider) }
     let audioStartTask: Task<Void, any Error>? =
       if let streamingProvider, microphoneEnabled {
-        Task { try await self.startMicrophoneInput(provider: streamingProvider) }
+        Task {
+          try await self.startMicrophoneInput(
+            provider: streamingProvider, connectionID: connectionID)
+        }
       } else { nil }
+    microphoneStartTask = audioStartTask
     do {
       // Start the local microphone as soon as the user explicitly enables voice. Network
       // negotiation can take several seconds (or reconnect), but local signal diagnostics and
@@ -127,15 +148,25 @@ public actor VoiceSession {
       var projectedTools = await registry.definitions().filter { !$0.isProviderInternal }
       if taskPlanner != nil { projectedTools.append(VoiceTaskDelegationTool.definition) }
       try await provider.connect(tools: projectedTools)
+      guard self.connectionID == connectionID else {
+        audioStartTask?.cancel()
+        return
+      }
       if let latestContext { await provider.updateContext(latestContext) }
       try await audioStartTask?.value
+      if self.connectionID == connectionID, audioStartTask != nil { microphoneStartTask = nil }
     } catch {
+      guard self.connectionID == connectionID else { return }
+      microphoneStartTask?.cancel()
+      microphoneStartTask = nil
       audioStartTask?.cancel()
       eventTask?.cancel()
       eventTask = nil
       audioOutputTask?.cancel()
       audioOutputTask = nil
       microphoneInputStarted = false
+      providerConnected = false
+      requiresMicrophoneForListening = false
       await audioTransport?.stop()
       await provider.disconnect()
       self.provider = nil
@@ -154,18 +185,26 @@ public actor VoiceSession {
   }
 
   public func sleep() async {
+    let sleepingConnectionID = UUID()
+    connectionID = sleepingConnectionID
+    let sleepingProvider = provider
+    provider = nil
+    microphoneStartTask?.cancel()
+    microphoneStartTask = nil
     eventTask?.cancel()
     eventTask = nil
     audioOutputTask?.cancel()
     audioOutputTask = nil
     microphoneInputStarted = false
+    providerConnected = false
+    requiresMicrophoneForListening = false
     cancelDelegations()
     noticeFlushTask?.cancel()
     noticeFlushTask = nil
     if !notificationPolicy.queueWhileSleeping { pendingNotices.removeAll() }
     await audioTransport?.stop()
-    await provider?.disconnect()
-    provider = nil
+    await sleepingProvider?.disconnect()
+    guard connectionID == sleepingConnectionID else { return }
     userInputActive = false
     suppressProviderTurn = false
     previousRelayUtterance = nil
@@ -202,9 +241,20 @@ public actor VoiceSession {
   public func setMicrophoneEnabled(_ enabled: Bool) async {
     guard let streamingProvider = provider as? any StreamingVoiceProvider else { return }
     if enabled, !microphoneInputStarted {
+      let activeConnectionID = connectionID
+      let startup =
+        microphoneStartTask
+        ?? Task {
+          try await self.startMicrophoneInput(
+            provider: streamingProvider, connectionID: activeConnectionID)
+        }
+      microphoneStartTask = startup
       do {
-        try await startMicrophoneInput(provider: streamingProvider)
+        try await startup.value
+        if connectionID == activeConnectionID { microphoneStartTask = nil }
       } catch {
+        guard connectionID == activeConnectionID else { return }
+        microphoneStartTask = nil
         voiceSessionLog.error(
           "microphone failed: \(VoiceFailureText.technicalDetail(for: error), privacy: .public)")
         current.lastError = VoiceFailureText.message(for: error)
@@ -257,9 +307,12 @@ public actor VoiceSession {
   private func handle(_ event: VoiceProviderEvent) async {
     switch event {
     case .connected:
+      providerConnected = true
       appendTrace(kind: .session, title: "Voice connected")
-      transition(to: .listening)
-      schedulePendingNoticeFlush()
+      if !requiresMicrophoneForListening || microphoneInputStarted {
+        transition(to: .listening)
+        schedulePendingNoticeFlush()
+      }
     case .reconnecting:
       transition(to: .connecting)
     case .speechStarted:
@@ -810,12 +863,36 @@ public actor VoiceSession {
       }
       return delivery.output
     }
-    return try await registry.call(
-      name: name,
-      input: arguments,
-      context: executionContext(for: name),
-      requestID: requestID
-    )
+    do {
+      return try await registry.call(
+        name: name,
+        input: arguments,
+        context: executionContext(for: name),
+        requestID: requestID
+      )
+    } catch ToolRegistryError.confirmationRequired(let toolName) {
+      guard let confirmationHandler else {
+        throw ToolRegistryError.confirmationRequired(toolName)
+      }
+      appendTrace(
+        kind: .session,
+        title: "Waiting for confirmation",
+        detail: "Asking the user to confirm \(toolName)."
+      )
+      let approved = await confirmationHandler(toolName, arguments)
+      try Task.checkCancellation()
+      guard approved else {
+        throw ToolRegistryError.invalidInput("The user declined confirmation for \(toolName).")
+      }
+      var confirmedContext = executionContext(for: name)
+      confirmedContext.confirmed = true
+      return try await registry.call(
+        name: name,
+        input: arguments,
+        context: confirmedContext,
+        requestID: requestID
+      )
+    }
   }
 
   private func finishDelegation(
@@ -989,8 +1066,11 @@ public actor VoiceSession {
     return preferTail ? String(compact.suffix(800)) : String(compact.prefix(800))
   }
 
-  private func startMicrophoneInput(provider: any StreamingVoiceProvider) async throws {
-    guard let audioTransport else { return }
+  private func startMicrophoneInput(provider: any StreamingVoiceProvider, connectionID: UUID)
+    async throws
+  {
+    guard self.connectionID == connectionID, let audioTransport else { return }
+    try Task.checkCancellation()
     await audioTransport.setInputEnabled(true)
     await audioTransport.setSpeechActivityHandler { [weak self] in
       Task { await self?.handleLocalSpeechActivity() }
@@ -998,10 +1078,17 @@ public actor VoiceSession {
     await audioTransport.setInputMetricsHandler { [weak self] metrics in
       Task { await self?.handleInputMetrics(metrics) }
     }
+    try Task.checkCancellation()
     try await audioTransport.startInput { data in
       Task { try? await provider.sendAudio(data) }
     }
+    try Task.checkCancellation()
+    guard self.connectionID == connectionID else { return }
     microphoneInputStarted = true
+    if providerConnected, current.state == .connecting {
+      transition(to: .listening)
+      schedulePendingNoticeFlush()
+    }
   }
 
   private func startAudioOutput(provider: any StreamingVoiceProvider) {

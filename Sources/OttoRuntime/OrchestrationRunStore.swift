@@ -21,12 +21,21 @@ public enum OrchestrationRunError: Error, Equatable {
 /// record or acts on the agent.)
 public actor OrchestrationRunStore {
   private let fileURL: URL
+  private let write: @Sendable (Data, URL) throws -> Void
   private var run: OrchestrationRun?
   private var didLoad = false
   private var updateContinuations: [UUID: AsyncStream<OrchestrationRun?>.Continuation] = [:]
 
-  public init(fileURL: URL) {
+  public init(
+    fileURL: URL,
+    write: @escaping @Sendable (Data, URL) throws -> Void = { data, url in
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: url, options: .atomic)
+    }
+  ) {
     self.fileURL = fileURL
+    self.write = write
   }
 
   public static func live(workspacePath: String) -> OrchestrationRunStore {
@@ -81,9 +90,10 @@ public actor OrchestrationRunStore {
     if let deadline = contract.deadline, deadline <= .now {
       throw OrchestrationRunError.invalidContract("Deadline must be in the future")
     }
+    try persist(contract)
     run = contract
     didLoad = true
-    try persist()
+    publish()
     return contract
   }
 
@@ -99,7 +109,7 @@ public actor OrchestrationRunStore {
     for index in run.assignments.indices where run.assignments[index].status == .pending {
       run.assignments[index].status = .running
     }
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -120,7 +130,7 @@ public actor OrchestrationRunStore {
     }
     run.assignments[index].executionID = executionID
     run.assignments[index].status = .running
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -131,12 +141,10 @@ public actor OrchestrationRunStore {
     succeeded: Bool,
     executionID: UUID? = nil,
     evidence: [String] = [],
-    completedRevision: String? = nil
+    completedRevision: String? = nil,
+    estimatedCost: Decimal = 0
   ) throws -> OrchestrationRun {
     var run = try requiredRun()
-    guard run.phase == .workers else {
-      throw OrchestrationRunError.invalidTransition(from: run.phase, to: .review)
-    }
     guard let index = run.assignments.firstIndex(where: { $0.id == assignmentID }) else {
       throw OrchestrationRunError.assignmentNotFound(assignmentID)
     }
@@ -150,11 +158,18 @@ public actor OrchestrationRunStore {
         throw OrchestrationRunError.assignmentClaimed(assignmentID)
       }
     }
+    guard run.phase == .workers else {
+      throw OrchestrationRunError.invalidTransition(from: run.phase, to: .review)
+    }
     run.assignments[index].result = result
     run.assignments[index].status = succeeded ? .completed : .failed
     run.assignments[index].resultRound = run.currentRound
     run.assignments[index].evidence = evidence
     run.assignments[index].completedRevision = completedRevision
+    guard estimatedCost >= 0, !estimatedCost.isNaN else {
+      throw OrchestrationRunError.invalidCost(estimatedCost)
+    }
+    run.spendPolicy.knownSpend = run.spendPolicy.effectiveKnownSpend + estimatedCost
     if run.assignments.allSatisfy({ $0.status == .completed || $0.status == .failed }) {
       if run.assignments.contains(where: { $0.status == .failed }) {
         run.phase = .failed
@@ -163,7 +178,7 @@ public actor OrchestrationRunStore {
         run.phase = .review
       }
     }
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -221,7 +236,7 @@ public actor OrchestrationRunStore {
         run.assignments[index].completedRevision = nil
       }
     }
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -235,7 +250,7 @@ public actor OrchestrationRunStore {
     }
     run.phase = .cancelled
     run.failureReason = reason
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -250,7 +265,7 @@ public actor OrchestrationRunStore {
     }
     run.phase = .failed
     run.failureReason = reason
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -264,7 +279,7 @@ public actor OrchestrationRunStore {
     run.phase = .needsUser
     run.handoff = handoff(
       for: run, reason: "Provider quota or usage threshold reached", details: details)
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -274,7 +289,7 @@ public actor OrchestrationRunStore {
     guard !run.phase.isTerminal else { return run }
     run.phase = .needsUser
     run.handoff = handoff(for: run, reason: reason, details: details)
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -284,7 +299,7 @@ public actor OrchestrationRunStore {
     var run = try requiredRun()
     run.spendPolicy.knownSpend = run.spendPolicy.effectiveKnownSpend + amount
     _ = try stopIfBudgetExhausted(&run)
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -308,7 +323,7 @@ public actor OrchestrationRunStore {
     }
     run.assignments[index].worktreePath = path
     run.assignments[index].baseRevision = baseRevision
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -322,7 +337,7 @@ public actor OrchestrationRunStore {
       throw OrchestrationRunError.mergeOwnerConflict(owner: owner, requested: assignmentID)
     }
     run.mergeOwnerAssignmentID = assignmentID
-    try save(run)
+    try save(&run)
     return run
   }
 
@@ -347,12 +362,14 @@ public actor OrchestrationRunStore {
     return run
   }
 
-  private func save(_ run: OrchestrationRun) throws {
-    var run = run
-    run.updatedAt = .now
-    run.checkpointSequence = (run.checkpointSequence ?? 0) + 1
-    self.run = run
-    try persist()
+  private func save(_ run: inout OrchestrationRun) throws {
+    var next = run
+    next.updatedAt = .now
+    next.checkpointSequence = (next.checkpointSequence ?? 0) + 1
+    try persist(next)
+    self.run = next
+    run = next
+    publish()
   }
 
   private func stopIfDeadlineExpired(_ run: inout OrchestrationRun) throws -> Bool {
@@ -363,7 +380,7 @@ public actor OrchestrationRunStore {
     }
     run.phase = .failed
     run.failureReason = "Orchestration deadline elapsed"
-    try save(run)
+    try save(&run)
     return true
   }
 
@@ -406,21 +423,27 @@ public actor OrchestrationRunStore {
 
   private func loadIfNeeded() throws {
     guard !didLoad else { return }
-    didLoad = true
-    guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    run = try decoder.decode(OrchestrationRun.self, from: Data(contentsOf: fileURL))
+    do {
+      let data = try Data(contentsOf: fileURL)
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .iso8601
+      run = try decoder.decode(OrchestrationRun.self, from: data)
+      didLoad = true
+    } catch let error as CocoaError
+      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+    {
+      didLoad = true
+    }
   }
 
-  private func persist() throws {
-    guard let run else { return }
-    try FileManager.default.createDirectory(
-      at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+  private func persist(_ run: OrchestrationRun) throws {
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    try encoder.encode(run).write(to: fileURL, options: .atomic)
+    try write(encoder.encode(run), fileURL)
+  }
+
+  private func publish() {
     for continuation in updateContinuations.values { continuation.yield(run) }
   }
 

@@ -322,6 +322,7 @@ final class NotchIslandController: NSObject {
   private var activeNodeIDs: Set<UUID> = []
   /// Tracks whether the currently displayed mode came from the fleet (vs a proactive interrupt).
   private var activeModeIsFromFleet = false
+  private var fleetSyncTask: Task<Void, Never>?
 
   private let expandedWidth: CGFloat = 516
   private let questionHeight: CGFloat = 420
@@ -342,7 +343,7 @@ final class NotchIslandController: NSObject {
     fleetCancellable = services.fleetStore.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        DispatchQueue.main.async { self?.syncFleetState() }
+        self?.scheduleFleetSync()
       }
 
     if proactiveInterruptObserver == nil {
@@ -363,6 +364,17 @@ final class NotchIslandController: NSObject {
     ensurePanel()
     syncFleetState()
     reposition()
+  }
+
+  /// Coalesces rapid fleet bursts (such as space-switch transcript hydration) into one pass.
+  private func scheduleFleetSync() {
+    guard fleetSyncTask == nil else { return }
+    fleetSyncTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(60))
+      guard let self, !Task.isCancelled else { return }
+      self.fleetSyncTask = nil
+      self.syncFleetState()
+    }
   }
 
   func presentPrompt(_ prompt: NotchIslandPrompt) {
@@ -598,10 +610,9 @@ final class NotchIslandController: NSObject {
     } else if let f = topFailure {
       candidate = .failed(f)
       shouldExpand = state.activeMode.kind != .failed || state.isExpanded
-    } else if !workingAgents.isEmpty {
-      candidate = .working(workingAgents)
-      shouldExpand = false
     } else {
+      // Passive working status lives on the Side Agent Dock; keep the top notch hidden unless
+      // an agent actually needs the user (question, approval, takeover, failure, or message).
       candidate = .idle
       shouldExpand = false
     }
@@ -791,7 +802,7 @@ final class NotchIslandController: NSObject {
       Task { @MainActor in self?.reposition() }
     }
 
-    if state.activeMode.isVisible || state.prompt != nil || state.workingCount > 0 {
+    if state.activeMode.isVisible || state.prompt != nil {
       panel.orderFrontRegardless()
     }
   }
@@ -829,7 +840,7 @@ final class NotchIslandController: NSObject {
 
   private func reposition() {
     guard let panel else { return }
-    let show = state.activeMode.isVisible || state.prompt != nil || state.workingCount > 0
+    let show = state.activeMode.isVisible || state.prompt != nil
     if !show {
       panel.orderOut(nil)
       return

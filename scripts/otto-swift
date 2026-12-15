@@ -20,6 +20,9 @@ Environment:
   OTTO_SWIFT_CACHE_LIMIT_MB
                            Maximum total state size (default: 30720; 0 disables pruning).
 
+Set git config --local otto.adaptiveJobs true to reserve capacity for interactive work.
+Explicit -j/--jobs always takes precedence.
+
 The pre-rename MUSE_SWIFT_* names are still read when the OTTO_SWIFT_* one is unset.
 EOF
 }
@@ -33,6 +36,15 @@ case $command_name in
   -h|--help|help) usage; exit 0 ;;
   *) print -u2 "Unsupported SwiftPM command: $command_name"; usage >&2; exit 2 ;;
 esac
+
+# Optional per-Mac test runner. Only a preflight decline (75) may fall back.
+# Never replay a failed or interrupted test run on a second machine.
+if [[ $command_name == test && -z ${SDKROOT:-} && -x $HOME/.config/otto/swift-test-router ]] &&
+  [[ $(/usr/bin/git -C "$repository_root" config --local --bool otto.routeTests 2>/dev/null || true) == true ]]; then
+  route_status=0
+  "$HOME/.config/otto/swift-test-router" "$repository_root" "$@" || route_status=$?
+  if (( route_status != 75 )); then exit "$route_status"; fi
+fi
 
 worktree_name=${repository_root:t}
 path_fingerprint=$(print -rn -- "$repository_root" | /usr/bin/shasum -a 256 | /usr/bin/cut -c1-10)
@@ -62,6 +74,36 @@ timeout_seconds=${OTTO_SWIFT_TIMEOUT:-${MUSE_SWIFT_TIMEOUT:-1200}}
   print -u2 "OTTO_SWIFT_CACHE_LIMIT_MB must be a non-negative integer."
   exit 2
 }
+/bin/mkdir -p "$state_root"
+prune_lock="$state_root/.prune.lock"
+prune_lock_owned=0
+admission_attempts=${OTTO_SWIFT_ADMISSION_ATTEMPTS:-300}
+[[ $admission_attempts == <-> ]] && (( admission_attempts > 0 && admission_attempts <= 3000 )) || {
+  print -u2 "OTTO_SWIFT_ADMISSION_ATTEMPTS must be between 1 and 3000."; exit 2
+}
+for (( attempt = 0; attempt < admission_attempts; attempt++ )); do
+  if /bin/mkdir "$prune_lock" 2>/dev/null; then
+    prune_lock_owned=1
+    print -r -- $$ > "$prune_lock/pid"
+    break
+  fi
+  admission_owner=$(/bin/cat "$prune_lock/pid" 2>/dev/null || true)
+  admission_mtime=$(/usr/bin/stat -f '%m' "$prune_lock" 2>/dev/null || true)
+  admission_now=$(/bin/date +%s)
+  if [[ $admission_mtime == <-> ]] && (( admission_now - admission_mtime >= 60 )); then
+    if [[ $admission_owner != <-> ]] || ! /bin/kill -0 "$admission_owner" 2>/dev/null; then
+      /bin/rm -rf "$prune_lock"
+      continue
+    fi
+  fi
+  /bin/sleep 0.1
+done
+if (( ! prune_lock_owned )); then
+  print -u2 "Cache maintenance is in progress. Retry this SwiftPM command shortly."
+  exit 75
+fi
+trap 'if (( prune_lock_owned )); then /bin/rm -rf "$prune_lock"; fi' EXIT
+trap 'exit 130' INT TERM HUP
 /bin/mkdir -p "$task_root" "$log_dir"
 
 if ! /bin/mkdir "$lock_dir" 2>/dev/null; then
@@ -77,6 +119,11 @@ if ! /bin/mkdir "$lock_dir" 2>/dev/null; then
 fi
 print -r -- $$ > "$lock_dir/pid"
 /usr/bin/touch "$task_root"
+if [[ ( $command_name == build || $command_name == test ) && ${OTTO_SWIFT_SOURCE_MODE:-${MUSE_SWIFT_SOURCE_MODE:-snapshot}} == snapshot ]]; then
+  /bin/mkdir -p "$repository_root/.build/swift-source.nosync"
+fi
+/bin/rm -rf "$prune_lock"
+prune_lock_owned=0
 
 child_pid=""
 watchdog_pid=""
@@ -209,6 +256,29 @@ swift_args=(
   # lookup can wait for ever on a prompt nobody sees; Otto's dependencies are all public.
   --disable-keychain
 )
+
+# Opt in per checkout. Leave explicit job counts and non-build commands alone.
+if [[ $command_name == build || $command_name == test ]] &&
+  [[ $(/usr/bin/git -C "$repository_root" config --local --bool otto.adaptiveJobs 2>/dev/null || true) == true ]]; then
+  explicit_jobs=0
+  for arg in "$@"; do
+    case $arg in
+      -j|-j<->|--jobs|--jobs=*) explicit_jobs=1; break ;;
+    esac
+  done
+  if (( ! explicit_jobs )); then
+    pressure=$(/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)
+    load=$(/usr/sbin/sysctl -n vm.loadavg 2>/dev/null | /usr/bin/awk '{print int($2)}' || echo 0)
+    worker_count=4
+    if [[ $pressure == 4 ]]; then
+      worker_count=1
+    elif [[ $pressure == 2 ]] || (( load >= 6 )); then
+      worker_count=2
+    fi
+    swift_args+=(--jobs "$worker_count")
+    print -u2 "Adaptive SwiftPM jobs: $worker_count"
+  fi
+fi
 
 if [[ $command_name == resolve ]]; then
   swift_invocation=(/usr/bin/swift package "${swift_args[@]}" resolve "$@")

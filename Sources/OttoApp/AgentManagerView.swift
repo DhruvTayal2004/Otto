@@ -39,11 +39,13 @@ struct AgentManagerView: View {
     .background(palette.surface)
     .onAppear {
       selectInitialProfile()
-      if let provider = draft?.provider { catalogStore.load(provider, accountID: modelAccountID) }
+      if let provider = draft?.provider {
+        catalogStore.load(provider, accountID: modelAccountID, force: true)
+      }
     }
     .task(id: catalogStore.request(for: draft?.provider ?? .codex, accountID: modelAccountID)) {
       if let provider = draft?.provider {
-        await catalogStore.load(provider, accountID: modelAccountID)?.value
+        await catalogStore.load(provider, accountID: modelAccountID, force: true)?.value
       }
     }
     .onChange(of: services.agentProfileList) { _, profiles in
@@ -292,28 +294,38 @@ struct AgentManagerView: View {
       }
 
       let models = modelOptions(for: profile.wrappedValue.provider)
-      if !models.isEmpty {
-        Picker(
-          "Model",
-          selection: Binding(
-            get: { profile.wrappedValue.model ?? models.first?.id ?? "" },
-            set: { profile.wrappedValue.model = $0 }
-          )
-        ) {
-          ForEach(models, id: \.id) { model in
-            Text(model.displayName).tag(model.id)
+      if !models.isEmpty || ProviderModelCatalogStore.isDiscovered(profile.wrappedValue.provider) {
+        HStack {
+          if !models.isEmpty {
+            Picker(
+              "Model",
+              selection: Binding(
+                get: { profile.wrappedValue.model ?? models.first?.id ?? "" },
+                set: { profile.wrappedValue.model = $0 }
+              )
+            ) {
+              ForEach(models, id: \.id) { model in
+                Text(model.displayName).tag(model.id)
+              }
+              if let current = profile.wrappedValue.model,
+                !models.contains(where: { $0.id == current })
+              {
+                Text(current).tag(current)
+              }
+            }
+            .onChange(of: profile.wrappedValue.model) { _, model in
+              let levels = AgentModelCatalog.effortLevels(
+                for: profile.wrappedValue.provider, modelID: model)
+              if !levels.contains(profile.wrappedValue.effort ?? "") {
+                profile.wrappedValue.effort = nil
+              }
+            }
           }
-          if let current = profile.wrappedValue.model,
-            !models.contains(where: { $0.id == current })
-          {
-            Text(current).tag(current)
-          }
-        }
-        .onChange(of: profile.wrappedValue.model) { _, model in
-          let levels = AgentModelCatalog.effortLevels(
-            for: profile.wrappedValue.provider, modelID: model)
-          if !levels.contains(profile.wrappedValue.effort ?? "") {
-            profile.wrappedValue.effort = nil
+          if ProviderModelCatalogStore.isDiscovered(profile.wrappedValue.provider) {
+            Button("Refresh models") {
+              catalogStore.load(
+                profile.wrappedValue.provider, accountID: modelAccountID, force: true)
+            }
           }
         }
       }

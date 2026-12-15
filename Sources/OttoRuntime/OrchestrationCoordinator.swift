@@ -47,6 +47,7 @@ public actor OrchestrationCoordinator {
 
   private let store: OrchestrationRunStore
   private let scheduler: AgentResourceScheduler
+  private var isRunning = false
 
   public init(store: OrchestrationRunStore, scheduler: AgentResourceScheduler) {
     self.store = store
@@ -57,6 +58,12 @@ public actor OrchestrationCoordinator {
     worker: any OrchestrationWorkerExecutor,
     reviewer: any OrchestrationReviewExecutor
   ) async throws -> OrchestrationRun {
+    guard !isRunning else {
+      throw OrchestrationRunError.invalidContract(
+        "This orchestration coordinator is already running")
+    }
+    isRunning = true
+    defer { isRunning = false }
     do {
       while let current = try await store.current() {
         try Task.checkCancellation()
@@ -69,12 +76,18 @@ public actor OrchestrationCoordinator {
         case .workers:
           _ = try await executeWorkerRound(current, worker: worker)
         case .review:
+          let review: OrchestrationReview
           do {
-            let review = try await reviewer.review(contract: current)
-            _ = try await store.submitReview(review)
+            review = try await reviewer.review(contract: current)
           } catch {
             return try await store.reportNeedsUser(
               reason: "Reviewer disagreement", details: [error.localizedDescription])
+          }
+          do {
+            _ = try await store.submitReview(review)
+          } catch let error as OrchestrationRunError {
+            return try await store.reportNeedsUser(
+              reason: "Reviewer disagreement", details: [String(describing: error)])
           }
         case .passed, .escalated, .failed, .cancelled, .budgetExhausted, .needsUser:
           return current
@@ -90,6 +103,13 @@ public actor OrchestrationCoordinator {
     _ contract: OrchestrationRun,
     worker: any OrchestrationWorkerExecutor
   ) async throws -> OrchestrationRun {
+    if contract.assignments.contains(where: { $0.status == .running && $0.executionID != nil }) {
+      return try await store.reportNeedsUser(
+        reason: "Interrupted worker execution",
+        details: [
+          "A previously claimed worker may already have performed its effects. Verify its output before retrying."
+        ])
+    }
     var jobs: [ClaimedJob] = []
     for assignment in contract.assignments
     where assignment.status == .pending || assignment.status == .running {
@@ -101,7 +121,7 @@ public actor OrchestrationCoordinator {
       jobs.append(ClaimedJob(assignment: durableAssignment, executionID: executionID))
     }
 
-    await withTaskGroup(of: WorkerResult.self) { group in
+    try await withThrowingTaskGroup(of: WorkerResult.self) { group in
       for job in jobs {
         group.addTask { [scheduler] in
           do {
@@ -123,21 +143,19 @@ public actor OrchestrationCoordinator {
         }
       }
 
-      for await result in group {
+      for try await result in group {
         switch result {
         case .success(let assignment, let executionID, let output):
-          _ = try? await store.recordWorkerResult(
+          _ = try await store.recordWorkerResult(
             assignmentID: assignment.id,
             result: output.result,
             succeeded: true,
             executionID: executionID,
             evidence: output.evidence,
-            completedRevision: output.completedRevision)
-          if output.estimatedCost > 0 {
-            _ = try? await store.recordSpend(output.estimatedCost)
-          }
+            completedRevision: output.completedRevision,
+            estimatedCost: output.estimatedCost)
         case .failure(let assignment, let executionID, let message):
-          _ = try? await store.recordWorkerResult(
+          _ = try await store.recordWorkerResult(
             assignmentID: assignment.id,
             result: message,
             succeeded: false,
@@ -145,6 +163,12 @@ public actor OrchestrationCoordinator {
         }
       }
     }
-    return try await store.current() ?? contract
+    let current = try await store.current() ?? contract
+    if let ceiling = current.spendPolicy.maximumEstimatedCost,
+      current.spendPolicy.effectiveKnownSpend >= ceiling
+    {
+      return try await store.recordSpend(0)
+    }
+    return current
   }
 }

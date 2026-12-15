@@ -234,7 +234,7 @@ struct AgentPermissionTests {
     let index = try #require(spec.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       spec.arguments[index + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user,mcp__otto__smtp_send,mcp__otto__calendar_create_event"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user,mcp__otto__bot_message,mcp__otto__smtp_send,mcp__otto__calendar_create_event"
     )
     // A server-wide grant would let terminal.run, agent.spawn, ... skip every prompt.
     #expect(!spec.arguments.contains("mcp__otto"))
@@ -254,7 +254,7 @@ struct AgentPermissionTests {
     let readOnlyIndex = try #require(readOnly.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       readOnly.arguments[readOnlyIndex + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user,mcp__otto__bot_message"
     )
 
     let noList = try await adapter.buildLaunchSpec(
@@ -267,7 +267,7 @@ struct AgentPermissionTests {
     let noListIndex = try #require(noList.arguments.firstIndex(of: "--allowedTools"))
     #expect(
       noList.arguments[noListIndex + 1]
-        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user"
+        == "mcp__otto__skill_list,mcp__otto__skill_read,mcp__otto__ticket_list,mcp__otto__ticket_get,mcp__otto__ticket_note,mcp__otto__ticket_complete,mcp__otto__ticket_block,mcp__otto__notify_user,mcp__otto__bot_message"
     )
 
     let bypass = try await adapter.buildLaunchSpec(
@@ -305,37 +305,52 @@ struct AgentPermissionTests {
     #expect(!inWorkspace.arguments.contains("--add-dir"))
   }
 
-  @Test("Codex pre-approves only self-confirming Otto tools, and nothing when read-only")
+  @Test(
+    "Codex pre-approves ticket/skill reporting tools in all modes plus self-confirming/role tools when writable"
+  )
   func codexApprovesOnlySelfConfirmingOttoTools() async throws {
     let adapter = CodexAdapter(executablePath: "/bin/echo")
-    let spec = try await adapter.buildLaunchSpec(
-      AgentLaunchRequest(
-        workspacePath: FileManager.default.currentDirectoryPath,
-        prompt: "Send the report.",
-        permissionMode: .workspaceWrite,
-        ottoMCPExecutable: "/usr/local/bin/otto-mcp",
-        ottoSelfConfirmingTools: ["smtp.send", "gmail.send"]
-      ))
-    #expect(
-      spec.arguments.contains(
-        "mcp_servers.otto.tools={\"smtp.send\"={approval_mode=\"approve\"},"
-          + "\"gmail.send\"={approval_mode=\"approve\"}}"))
+    var writableRequest = AgentLaunchRequest(
+      workspacePath: FileManager.default.currentDirectoryPath,
+      prompt: "Send the report.",
+      permissionMode: .workspaceWrite,
+      ottoMCPExecutable: "/usr/local/bin/otto-mcp",
+      ottoSelfConfirmingTools: ["smtp.send", "gmail.send"]
+    )
+    // Duplicate of always-allowed tool must not emit duplicate TOML keys.
+    writableRequest.ottoRoleTools = ["ticket.complete", "ticket.create"]
+    let spec = try await adapter.buildLaunchSpec(writableRequest)
+    let toolsArg = try #require(spec.arguments.first { $0.hasPrefix("mcp_servers.otto.tools=") })
+    for expected in [
+      "ticket.complete", "ticket.block", "ticket.note", "ticket.get", "ticket.list",
+      "skill.list", "skill.read", "notify.user", "bot.message",
+      "smtp.send", "gmail.send", "ticket.create",
+    ] {
+      #expect(toolsArg.contains("\"\(expected)\"={approval_mode=\"approve\"}"))
+    }
+    // Ensure ticket.complete appears only once (valid TOML inline table).
+    #expect(toolsArg.components(separatedBy: "\"ticket.complete\"").count == 2)
     #expect(!spec.arguments.contains { $0.contains("default_tools_approval_mode") })
     // terminal.run and every other tool without an Otto card keep Codex's own approval policy.
-    #expect(
-      !spec.arguments.contains {
-        $0.hasPrefix("mcp_servers.otto.tools") && $0.contains("terminal.run")
-      })
+    #expect(!toolsArg.contains("terminal.run"))
 
-    let readOnly = try await adapter.buildLaunchSpec(
-      AgentLaunchRequest(
-        workspacePath: FileManager.default.currentDirectoryPath,
-        prompt: "Look around.",
-        permissionMode: .readOnly,
-        ottoMCPExecutable: "/usr/local/bin/otto-mcp",
-        ottoSelfConfirmingTools: ["smtp.send"]
-      ))
-    #expect(!readOnly.arguments.contains { $0.contains("approval_mode") })
+    var readOnlyRequest = AgentLaunchRequest(
+      workspacePath: FileManager.default.currentDirectoryPath,
+      prompt: "Look around.",
+      permissionMode: .readOnly,
+      ottoMCPExecutable: "/usr/local/bin/otto-mcp",
+      ottoSelfConfirmingTools: ["smtp.send"]
+    )
+    readOnlyRequest.ottoRoleTools = ["ticket.create"]
+    let readOnly = try await adapter.buildLaunchSpec(readOnlyRequest)
+    // Read-only Codex bots still need ticket.complete/block/note/bot.message to hand work back,
+    // but must not pre-approve write/send or role-delegation tools.
+    let readOnlyTools = try #require(
+      readOnly.arguments.first { $0.hasPrefix("mcp_servers.otto.tools=") })
+    #expect(readOnlyTools.contains("\"ticket.complete\"={approval_mode=\"approve\"}"))
+    #expect(readOnlyTools.contains("\"bot.message\"={approval_mode=\"approve\"}"))
+    #expect(!readOnlyTools.contains("smtp.send"))
+    #expect(!readOnlyTools.contains("ticket.create"))
   }
 
   @Test("The permission prompt flag requires the otto MCP bridge")

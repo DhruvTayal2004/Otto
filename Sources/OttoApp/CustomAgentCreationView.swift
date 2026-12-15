@@ -98,10 +98,19 @@ struct CustomAgentCreationView: View {
         .foregroundStyle(palette.muted)
       }
 
-      if !modelOptions.isEmpty {
-        Picker("Model", selection: $model) {
-          ForEach(modelOptions, id: \.id) { option in
-            Text(option.displayName).tag(option.id)
+      if !modelOptions.isEmpty || ProviderModelCatalogStore.isDiscovered(provider) {
+        HStack {
+          if !modelOptions.isEmpty {
+            Picker("Model", selection: $model) {
+              ForEach(modelOptions, id: \.id) { option in
+                Text(option.displayName).tag(option.id)
+              }
+            }
+          }
+          if ProviderModelCatalogStore.isDiscovered(provider) {
+            Button("Refresh models") {
+              catalogStore.load(provider, accountID: modelAccountID, force: true)
+            }
           }
         }
       }
@@ -150,7 +159,7 @@ struct CustomAgentCreationView: View {
     .frame(width: 560)
     .background(palette.surface)
     .task(id: catalogStore.request(for: provider, accountID: modelAccountID)) {
-      await catalogStore.load(provider, accountID: modelAccountID)?.value
+      await catalogStore.load(provider, accountID: modelAccountID, force: true)?.value
     }
     .task {
       availability = (try? await services.providerAvailability()) ?? []

@@ -94,7 +94,16 @@ public actor LocalVoiceCommandRouter {
     }
 
     if let action = botVoiceAction(command) {
-      _ = try await registry.call(name: action.toolName, input: action.input, context: toolContext)
+      let output = try await registry.call(
+        name: action.toolName, input: action.input, context: toolContext)
+      if action.toolName == "bot.send_prompt",
+        case .object(let fields) = output,
+        case .bool(true) = fields["queued"],
+        case .string(let message) = fields["message"],
+        !message.isEmpty
+      {
+        return .completed(toolName: action.toolName, confirmation: message)
+      }
       return .completed(toolName: action.toolName, confirmation: action.confirmation)
     }
 

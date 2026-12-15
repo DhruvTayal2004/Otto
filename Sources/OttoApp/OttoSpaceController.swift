@@ -165,6 +165,9 @@ final class OttoSpaceController: ObservableObject {
     if !opened.contains(where: { $0.id == key }) { opened.append(runtime) }
     NSApp?.keyWindow?.makeFirstResponder(nil)
     active = runtime
+    // Yield one main-actor turn so SwiftUI paints the newly selected space before background
+    // services, watchers, and floating overlays re-attach.
+    await Task.yield()
     runtime.start()
     presentActive(previous: previous)
   }
@@ -214,14 +217,20 @@ final class OttoSpaceController: ObservableObject {
     -> OttoSpaceRuntime
   {
     let locations = registry.locations(for: profile)
-    // An unreadable folder would open as a space with sessions but no bots; refuse instead.
-    if let blocked = WorkspaceAccess.probe(profile.workspacePath).explanation {
-      throw OttoProfileRegistry.RegistryError.folderBlocked(blocked)
-    }
-    OttoWorkspaceMigration.migrateStateFolder(workspacePath: profile.workspacePath)
-    try FileManager.default.createDirectory(
-      at: URL(fileURLWithPath: locations.databasePath).deletingLastPathComponent(),
-      withIntermediateDirectories: true)
+    let workspacePath = profile.workspacePath
+    let databaseDirectory = URL(fileURLWithPath: locations.databasePath)
+      .deletingLastPathComponent()
+    // Run filesystem access probing, legacy folder migration, and directory creation off the
+    // main thread so iCloud-synced folders never freeze the UI during a space switch.
+    try await Task.detached(priority: .userInitiated) {
+      if let blocked = WorkspaceAccess.probe(workspacePath).explanation {
+        throw OttoProfileRegistry.RegistryError.folderBlocked(blocked)
+      }
+      OttoWorkspaceMigration.migrateStateFolder(workspacePath: workspacePath)
+      try FileManager.default.createDirectory(
+        at: databaseDirectory,
+        withIntermediateDirectories: true)
+    }.value
     let database = SQLiteWorkspaceStore(path: locations.databasePath)
     try await database.migrate()
     let store = CanvasStore(persistence: database)

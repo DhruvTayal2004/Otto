@@ -3,12 +3,16 @@ import OttoServices
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings › Backup: save the current setup to a file, or restore one on the next launch.
+/// Settings › Backup & Storage: save or restore Otto's setup, and manage regenerable caches.
 struct BackupSettingsView: View {
   let workspacePath: String
   @AppStorage(OttoBackup.lastRestoreKey) private var lastRestore = ""
   @State private var status: String?
   @State private var isWorking = false
+  @State private var cacheSummary: OttoCacheCleaner.CacheSummary?
+  @State private var isScanningCaches = false
+  @State private var isCleaningCaches = false
+  @State private var cacheStatus: String?
 
   /// Otto declares no document type, so macOS gives `.ottobackup` files a dynamic type made from
   /// the extension alone. Building the same type here is what lets the open panel select them;
@@ -53,9 +57,45 @@ struct BackupSettingsView: View {
           .font(.callout)
           .textSelection(.enabled)
       }
+      Section("Storage & Caches") {
+        LabeledContent("Reclaimable caches") {
+          if isScanningCaches && cacheSummary == nil {
+            HStack(spacing: 8) {
+              ProgressView().controlSize(.small)
+              Text("Calculating…").foregroundStyle(.secondary)
+            }
+          } else if let cacheSummary {
+            Text(OttoCacheCleaner.formatByteCount(cacheSummary.totalBytes))
+              .monospacedDigit()
+          } else {
+            Text("—").foregroundStyle(.secondary)
+          }
+        }
+        Text(
+          "Includes SwiftPM build caches, app caches, and inactive worktree .build folders. "
+            + "Active builds and uncommitted source files are never touched."
+        )
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        HStack {
+          Button(isCleaningCaches ? "Cleaning…" : "Clean Caches", action: cleanCaches)
+            .disabled(isCleaningCaches || isScanningCaches)
+          Button("Recalculate", action: refreshCacheSummary)
+            .disabled(isCleaningCaches || isScanningCaches)
+        }
+        if let cacheStatus {
+          Text(cacheStatus)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+      }
     }
     .formStyle(.grouped)
     .padding(24)
+    .task {
+      refreshCacheSummary()
+    }
   }
 
   private func exportBackup() {
@@ -138,6 +178,64 @@ struct BackupSettingsView: View {
     let folder = OttoBackup.Locations.live.backups
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     NSWorkspace.shared.activateFileViewerSelecting([folder])
+  }
+
+  private func refreshCacheSummary() {
+    guard !isScanningCaches, !isCleaningCaches else { return }
+    isScanningCaches = true
+    let workspacePath = workspacePath
+    Task.detached(priority: .utility) {
+      let summary = Self.measureCaches(workspacePath: workspacePath)
+      await MainActor.run {
+        cacheSummary = summary
+        isScanningCaches = false
+      }
+    }
+  }
+
+  private func cleanCaches() {
+    guard !isCleaningCaches else { return }
+    isCleaningCaches = true
+    cacheStatus = "Cleaning caches…"
+    let workspacePath = workspacePath
+    Task.detached(priority: .utility) {
+      let (report, updatedSummary) = Self.cleanAllCaches(workspacePath: workspacePath)
+      let message = Self.describePruneReport(report)
+      await MainActor.run {
+        cacheSummary = updatedSummary
+        cacheStatus = message
+        isCleaningCaches = false
+      }
+    }
+  }
+
+  nonisolated static func measureCaches(workspacePath: String) -> OttoCacheCleaner.CacheSummary {
+    let cleaner = OttoCacheCleaner(locations: .live(workspacePaths: [workspacePath]))
+    return cleaner.summary()
+  }
+
+  nonisolated static func cleanAllCaches(workspacePath: String) -> (
+    OttoCacheCleaner.PruneReport, OttoCacheCleaner.CacheSummary
+  ) {
+    let cleaner = OttoCacheCleaner(locations: .live(workspacePaths: [workspacePath]))
+    let report = cleaner.cleanAll()
+    let updated = cleaner.summary()
+    return (report, updated)
+  }
+
+  nonisolated static func describePruneReport(_ report: OttoCacheCleaner.PruneReport) -> String {
+    if report.maintenanceDeferred {
+      return "Cache maintenance is already running or unavailable. Try again shortly."
+    }
+    let base =
+      report.reclaimedBytes > 0
+      ? "Reclaimed \(report.formattedReclaimed)."
+      : "No reclaimable caches found."
+    if report.skippedActiveItems > 0 {
+      let noun = report.skippedActiveItems == 1 ? "active build" : "active builds"
+      return "\(base) Preserved \(report.skippedActiveItems) \(noun)."
+    }
+    return base
   }
 
   /// A plain list of what the backup holds, for the confirmation alert.

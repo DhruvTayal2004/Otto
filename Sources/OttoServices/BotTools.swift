@@ -135,6 +135,7 @@ public struct BotControlSummary: Codable, Sendable, Equatable {
   public var model: String?
   public var nodeID: UUID?
   public var presence: String
+  public var queuedPromptCount: Int?
 
   public init(
     profileID: UUID,
@@ -147,7 +148,8 @@ public struct BotControlSummary: Codable, Sendable, Equatable {
     provider: String = "",
     model: String? = nil,
     nodeID: UUID? = nil,
-    presence: String
+    presence: String,
+    queuedPromptCount: Int? = nil
   ) {
     self.profileID = profileID
     self.name = name
@@ -160,6 +162,7 @@ public struct BotControlSummary: Codable, Sendable, Equatable {
     self.model = model
     self.nodeID = nodeID
     self.presence = presence
+    self.queuedPromptCount = queuedPromptCount
   }
 }
 
@@ -196,6 +199,30 @@ public struct BotOpenOutput: Codable, Sendable, Equatable {
   public var agentID: UUID
   public var name: String
   public var openedExisting: Bool
+  public var queued: Bool?
+  public var queuePosition: Int?
+  public var pendingCount: Int?
+  public var message: String?
+
+  public init(
+    profileID: UUID,
+    agentID: UUID,
+    name: String,
+    openedExisting: Bool,
+    queued: Bool? = nil,
+    queuePosition: Int? = nil,
+    pendingCount: Int? = nil,
+    message: String? = nil
+  ) {
+    self.profileID = profileID
+    self.agentID = agentID
+    self.name = name
+    self.openedExisting = openedExisting
+    self.queued = queued
+    self.queuePosition = queuePosition
+    self.pendingCount = pendingCount
+    self.message = message
+  }
 }
 
 public struct BotOpenTool: OttoTool {
@@ -233,7 +260,9 @@ public struct BotSendPromptTool: OttoTool {
     name: "bot.send_prompt",
     description:
       "Opens a saved bot's canonical chat in the Chat surface's Bots tab and sends the user's "
-      + "instruction verbatim. Use this for spoken requests such as 'tell Taz to review the plan'.",
+      + "instruction verbatim. If the bot is currently working, queues the follow-up in FIFO order "
+      + "and delivers it automatically once its current reply finishes. Use this for spoken "
+      + "requests such as 'tell Taz to review the plan'.",
     inputSchema: .objectSchema(
       properties: [
         "bot": .stringSchema(description: "Bot name, @handle, or profile UUID"),
@@ -247,6 +276,128 @@ public struct BotSendPromptTool: OttoTool {
     self.handler = handler
   }
   public func call(_ input: BotSendPromptInput, context: ToolContext) async throws -> BotOpenOutput
+  {
+    try await handler(input)
+  }
+}
+
+public struct BotQueuedPromptItem: Codable, Sendable, Equatable, Identifiable {
+  public var id: UUID
+  public var position: Int
+  public var prompt: String
+
+  public init(id: UUID, position: Int, prompt: String) {
+    self.id = id
+    self.position = position
+    self.prompt = prompt
+  }
+}
+
+public struct BotQueueListInput: Codable, Sendable {
+  public var bot: String
+  public init(bot: String) { self.bot = bot }
+}
+
+public struct BotQueueListOutput: Codable, Sendable, Equatable {
+  public var profileID: UUID
+  public var agentID: UUID?
+  public var name: String
+  public var paused: Bool
+  public var items: [BotQueuedPromptItem]
+
+  public init(
+    profileID: UUID,
+    agentID: UUID?,
+    name: String,
+    paused: Bool,
+    items: [BotQueuedPromptItem]
+  ) {
+    self.profileID = profileID
+    self.agentID = agentID
+    self.name = name
+    self.paused = paused
+    self.items = items
+  }
+}
+
+public struct BotQueueListTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "bot.queue_list",
+    description:
+      "Lists follow-up prompts currently queued for a saved bot, in FIFO delivery order.",
+    inputSchema: .objectSchema(
+      properties: ["bot": .stringSchema(description: "Bot name, @handle, or profile UUID")],
+      required: ["bot"]),
+    outputSchema: .objectSchema(),
+    requiredScopes: [.canvasRead],
+    riskLevel: .read
+  )
+  private let handler: @Sendable (String) async throws -> BotQueueListOutput
+  public init(handler: @escaping @Sendable (String) async throws -> BotQueueListOutput) {
+    self.handler = handler
+  }
+  public func call(_ input: BotQueueListInput, context: ToolContext) async throws
+    -> BotQueueListOutput
+  {
+    try await handler(input.bot)
+  }
+}
+
+public struct BotQueueCancelInput: Codable, Sendable {
+  public var bot: String
+  public var messageID: UUID?
+  public init(bot: String, messageID: UUID? = nil) {
+    self.bot = bot
+    self.messageID = messageID
+  }
+}
+
+public struct BotQueueCancelOutput: Codable, Sendable, Equatable {
+  public var profileID: UUID
+  public var agentID: UUID?
+  public var name: String
+  public var removedCount: Int
+  public var remainingCount: Int
+
+  public init(
+    profileID: UUID,
+    agentID: UUID?,
+    name: String,
+    removedCount: Int,
+    remainingCount: Int
+  ) {
+    self.profileID = profileID
+    self.agentID = agentID
+    self.name = name
+    self.removedCount = removedCount
+    self.remainingCount = remainingCount
+  }
+}
+
+public struct BotQueueCancelTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "bot.queue_cancel",
+    description:
+      "Cancels one queued follow-up prompt (by messageID) or all queued follow-up prompts for a saved bot.",
+    inputSchema: .objectSchema(
+      properties: [
+        "bot": .stringSchema(description: "Bot name, @handle, or profile UUID"),
+        "messageID": .stringSchema(
+          description: "Optional queued message UUID to remove; omit to clear all queued prompts"),
+      ],
+      required: ["bot"]),
+    outputSchema: .objectSchema(),
+    requiredScopes: [.agentControl, .canvasWrite],
+    riskLevel: .reversible
+  )
+  private let handler: @Sendable (BotQueueCancelInput) async throws -> BotQueueCancelOutput
+  public init(
+    handler: @escaping @Sendable (BotQueueCancelInput) async throws -> BotQueueCancelOutput
+  ) {
+    self.handler = handler
+  }
+  public func call(_ input: BotQueueCancelInput, context: ToolContext) async throws
+    -> BotQueueCancelOutput
   {
     try await handler(input)
   }
@@ -916,6 +1067,20 @@ extension ApplicationServices {
           throw ToolRegistryError.invalidInput("Otto services are unavailable")
         }
         return try await self.controlSendPrompt(to: input.bot, prompt: input.prompt)
+      })
+    try await registry.register(
+      BotQueueListTool { [weak self] target in
+        guard let self else {
+          throw ToolRegistryError.invalidInput("Otto services are unavailable")
+        }
+        return try await MainActor.run { try self.controlBotQueueList(target) }
+      })
+    try await registry.register(
+      BotQueueCancelTool { [weak self] input in
+        guard let self else {
+          throw ToolRegistryError.invalidInput("Otto services are unavailable")
+        }
+        return try await MainActor.run { try self.controlBotQueueCancel(input) }
       })
     try await registry.register(
       ChatOpenTool { [weak self] section in

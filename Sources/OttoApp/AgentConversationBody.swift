@@ -102,7 +102,9 @@ private struct LiveDelegationsBarView: View {
     }
   }
 
-  private func watchButton(_ item: ActiveDelegationItem, action: @escaping (UUID) -> Void) -> some View {
+  private func watchButton(_ item: ActiveDelegationItem, action: @escaping (UUID) -> Void)
+    -> some View
+  {
     Button("Watch") { action(item.id) }
       .buttonStyle(.plain)
       .font(.ottoDisplay(11 * scale).weight(.medium))
@@ -117,7 +119,9 @@ private struct LiveDelegationsBarView: View {
       .help("Open \(item.assigneeName)'s live ticket thread")
   }
 
-  private func stopButton(_ item: ActiveDelegationItem, action: @escaping (UUID) -> Void) -> some View {
+  private func stopButton(_ item: ActiveDelegationItem, action: @escaping (UUID) -> Void)
+    -> some View
+  {
     Button("Stop") { action(item.id) }
       .buttonStyle(.plain)
       .font(.ottoDisplay(11 * scale).weight(.medium))
@@ -1317,69 +1321,69 @@ struct AgentConversationBody: View {
           }
           .padding(.vertical, 4 * scale)
         } else {
-        let prompt = ChatPromptContent(entry.text)
-        HStack {
-          Spacer(minLength: 40 * scale)
-          VStack(alignment: .trailing, spacing: 6 * scale) {
-            VStack(alignment: .leading, spacing: 7 * scale) {
-              if !prompt.imagePaths.isEmpty {
-                ScrollView(.horizontal) {
-                  HStack(spacing: 7 * scale) {
-                    ForEach(prompt.imagePaths, id: \.self) { path in
-                      transcriptImage(path)
+          let prompt = ChatPromptContent(entry.text)
+          HStack {
+            Spacer(minLength: 40 * scale)
+            VStack(alignment: .trailing, spacing: 6 * scale) {
+              VStack(alignment: .leading, spacing: 7 * scale) {
+                if !prompt.imagePaths.isEmpty {
+                  ScrollView(.horizontal) {
+                    HStack(spacing: 7 * scale) {
+                      ForEach(prompt.imagePaths, id: \.self) { path in
+                        transcriptImage(path)
+                      }
                     }
                   }
+                  .scrollIndicators(.hidden)
                 }
-                .scrollIndicators(.hidden)
+                if !prompt.text.isEmpty {
+                  Text(prompt.text)
+                    .font(.ottoDisplay(max(9, 11.5 * scale)))
+                    .foregroundStyle(palette.paper)
+                    .lineSpacing(3 * scale)
+                }
+                ForEach(Array(prompt.pastes.enumerated()), id: \.offset) { index, paste in
+                  transcriptPaste(paste, id: "\(entry.id)-\(index)")
+                }
               }
-              if !prompt.text.isEmpty {
-                Text(prompt.text)
-                  .font(.ottoDisplay(max(9, 11.5 * scale)))
-                  .foregroundStyle(palette.paper)
-                  .lineSpacing(3 * scale)
-              }
-              ForEach(Array(prompt.pastes.enumerated()), id: \.offset) { index, paste in
-                transcriptPaste(paste, id: "\(entry.id)-\(index)")
-              }
-            }
-            .padding(.horizontal, 13 * scale)
-            .padding(.vertical, 9 * scale)
-            .background(
-              palette.signal.opacity(0.14),
-              in: RoundedRectangle(cornerRadius: 13 * scale, style: .continuous)
-            )
-            .overlay(
-              RoundedRectangle(cornerRadius: 13 * scale, style: .continuous)
-                .stroke(palette.signal.opacity(0.12), lineWidth: 1)
-            )
+              .padding(.horizontal, 13 * scale)
+              .padding(.vertical, 9 * scale)
+              .background(
+                palette.signal.opacity(0.14),
+                in: RoundedRectangle(cornerRadius: 13 * scale, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 13 * scale, style: .continuous)
+                  .stroke(palette.signal.opacity(0.12), lineWidth: 1)
+              )
 
-            HStack(spacing: 9 * scale) {
-              Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
-              Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.text, forType: .string)
-                toastNotice = OttoToastNotice(message: "Prompt copied")
-              } label: {
-                Image(systemName: "doc.on.doc")
+              HStack(spacing: 9 * scale) {
+                Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
+                Button {
+                  NSPasteboard.general.clearContents()
+                  NSPasteboard.general.setString(entry.text, forType: .string)
+                  toastNotice = OttoToastNotice(message: "Prompt copied")
+                } label: {
+                  Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+                .help("Copy prompt")
               }
-              .buttonStyle(.plain)
-              .help("Copy prompt")
+              .frame(height: 12 * scale)
+              .opacity(hoveredMessageID == entry.id ? 1 : 0)
+              .allowsHitTesting(hoveredMessageID == entry.id)
+              .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hoveredMessageID)
+              .textSelection(.disabled)
+              .font(.ottoLabel(max(5.5, 6.5 * scale), weight: .medium))
+              .foregroundStyle(palette.muted.opacity(0.72))
             }
-            .frame(height: 12 * scale)
-            .opacity(hoveredMessageID == entry.id ? 1 : 0)
-            .allowsHitTesting(hoveredMessageID == entry.id)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hoveredMessageID)
-            .textSelection(.disabled)
-            .font(.ottoLabel(max(5.5, 6.5 * scale), weight: .medium))
-            .foregroundStyle(palette.muted.opacity(0.72))
+            .frame(maxWidth: min(720, 680 * scale), alignment: .trailing)
           }
-          .frame(maxWidth: min(720, 680 * scale), alignment: .trailing)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .onHover { hovering in
-          hoveredMessageID =
-            hovering ? entry.id : (hoveredMessageID == entry.id ? nil : hoveredMessageID)
-        }
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .onHover { hovering in
+            hoveredMessageID =
+              hovering ? entry.id : (hoveredMessageID == entry.id ? nil : hoveredMessageID)
+          }
         }
 
       case (.assistant, .reasoning):
@@ -2430,9 +2434,11 @@ struct AgentConversationBody: View {
 
   @ViewBuilder private var queuedMessages: some View {
     let pending = messageQueue.visibleMessages(agentID: node.id)
-    if !pending.isEmpty {
+    if !pending.isEmpty || messageQueue.errors[node.id] != nil
+      || messageQueue.persistenceError != nil
+    {
       VStack(alignment: .leading, spacing: 6 * scale) {
-        HStack {
+        HStack(spacing: 10 * scale) {
           Text(
             "\(pending.count) queued\(messageQueue.paused.contains(node.id) ? " · Paused" : " · Sends after this run")"
           )
@@ -2443,11 +2449,22 @@ struct AgentConversationBody: View {
               .buttonStyle(.plain)
               .foregroundStyle(palette.signal)
           }
+          if pending.count > 1 {
+            Button("Clear all") { _ = messageQueue.clearVisible(agentID: node.id) }
+              .buttonStyle(.plain)
+              .foregroundStyle(palette.muted)
+              .help("Remove all queued messages")
+          }
         }
         ScrollView {
           VStack(alignment: .leading, spacing: 6 * scale) {
-            ForEach(pending) { message in
-              HStack {
+            ForEach(Array(pending.enumerated()), id: \.element.id) { index, message in
+              HStack(spacing: 6 * scale) {
+                if pending.count > 1 {
+                  Text("#\(index + 1)")
+                    .font(.system(size: max(9, 10 * scale), weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.muted.opacity(0.8))
+                }
                 Text(message.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                   messageQueue.remove(agentID: node.id, messageID: message.id)
@@ -2464,7 +2481,7 @@ struct AgentConversationBody: View {
         .frame(
           maxHeight: min(CGFloat(pending.count) * (36 as CGFloat) * scale, (144 as CGFloat) * scale)
         )
-        if let error = messageQueue.errors[node.id] {
+        if let error = messageQueue.errors[node.id] ?? messageQueue.persistenceError {
           Text(error).foregroundStyle(palette.amber)
         }
       }
@@ -2802,7 +2819,9 @@ struct AgentConversationBody: View {
   private func attachDroppedImages(_ urls: [URL]) -> Bool {
     guard acceptsComposerInput else { return false }
     let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "webp", "heic"]
-    let images = urls.filter { $0.isFileURL && imageExtensions.contains($0.pathExtension.lowercased()) }
+    let images = urls.filter {
+      $0.isFileURL && imageExtensions.contains($0.pathExtension.lowercased())
+    }
     guard !images.isEmpty else { return false }
     attachmentError = nil
     for url in images { attachImageFile(url) }
@@ -3007,7 +3026,10 @@ struct AgentConversationBody: View {
     let text = Self.promptText(base, referencing: pendingImages.map(\.path))
     let isInput = snapshot?.state == .waitingPermission || snapshot?.state == .waitingUser
     if isWorking && !isOttoCommand {
-      messageQueue.enqueue(agentID: node.id, text: text)
+      guard messageQueue.enqueue(agentID: node.id, text: text) else {
+        attachmentError = messageQueue.errors[node.id] ?? "The follow-up could not be saved."
+        return
+      }
     } else {
       send(text, isInput)
     }

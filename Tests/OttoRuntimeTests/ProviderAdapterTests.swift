@@ -152,6 +152,30 @@ struct ProviderAdapterTests {
     #expect(messages == ["The answer"])
   }
 
+  @Test("An explicit Ollama preset never reads or forwards a previous local server key")
+  func ollamaPresetDoesNotReadStoredCredentials() async throws {
+    let stub = try stubProvider(named: "otto-openai-agent", version: "1.0.0")
+    defer { try? FileManager.default.removeItem(at: stub.deletingLastPathComponent()) }
+    let suite = "otto.tests.ollama-no-auth.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try LocalModelConfiguration.ollamaPreset(modelID: "llama3.2:latest").save(defaults: defaults)
+    let adapter = OpenAIDirectAdapter(
+      executablePath: stub.path,
+      credentialProvider: { provider in
+        if provider == .local {
+          Issue.record("An unauthenticated preset must not read a stored key")
+        }
+        return nil
+      }, localDefaultsSuite: suite)
+    for model in [nil, "local/llama3.2:latest"] as [String?] {
+      let spec = try await adapter.buildLaunchSpec(
+        AgentLaunchRequest(workspacePath: "/tmp", prompt: "hi", model: model))
+      #expect(spec.environment["OTTO_MODEL_API_KEY"] == "ollama")
+      #expect(spec.environment["OTTO_MODEL_BASE_URL"] == LocalModelConfiguration.ollamaBaseURL)
+    }
+  }
+
   @Test("A bot with no model uses the local server when no OpenAI key is stored")
   func ottoHarnessDefaultsToLocalWithoutOpenAIKey() async throws {
     let stub = try stubProvider(named: "otto-openai-agent", version: "1.0.0")
@@ -227,7 +251,8 @@ struct ProviderAdapterTests {
     let localWins = try await launch(adapter(keys: [.gemini: "gemini-key"]))
     #expect(localWins.backend == "local")
     #expect(localWins.model == "qwen3:8b")
-    #expect(localWins.key == nil || localWins.key == "")
+    // Ollama's OpenAI SDK requires a non-secret placeholder; never borrow the Gemini key.
+    #expect(localWins.key == "ollama")
     // ...but OpenAI still comes first even with a local server configured.
     let openAIOverLocal = try await launch(adapter(keys: [.gemini: "g", .openAI: "openai-key"]))
     #expect(openAIOverLocal.backend == "openai")

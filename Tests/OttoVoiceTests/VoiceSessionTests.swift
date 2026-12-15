@@ -1042,9 +1042,13 @@ struct VoiceSessionTests {
 
     let connectTask = Task { await session.connect(provider: provider) }
     try await waitUntil { await audio.hasStarted }
-    try await waitUntil { await session.snapshot().state == .listening }
+    try await waitUntil {
+      await session.conversationTrace().contains { $0.title == "Voice connected" }
+    }
+    #expect(await session.snapshot().state == .connecting)
     await audio.releaseStartup()
     await connectTask.value
+    #expect(await session.snapshot().state == .listening)
     await session.sleep()
   }
 

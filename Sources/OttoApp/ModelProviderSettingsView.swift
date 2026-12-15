@@ -4,6 +4,7 @@ import OttoSecurity
 import SwiftUI
 
 struct ModelProviderSettingsView: View {
+  @Environment(\.ottoPalette) private var palette
   @State private var provider = OttoHarnessProvider.openAI
   @State private var apiKey = ""
   @State private var configured: Set<OttoHarnessProvider> = []
@@ -14,6 +15,9 @@ struct ModelProviderSettingsView: View {
   @State private var localChoices: [String] = []
   @State private var chosenLocalModels: Set<String> = []
   @State private var isFetchingLocalModels = false
+  @State private var ollamaProbe: OllamaModelDiscovery.ProbeResult?
+  @State private var isProbingOllama = false
+  @State private var selectedOllamaModel = ""
   @State private var message: String?
   @State private var isError = false
   /// Whether the bundled otto-openai-agent answers, so a person can tell a missing runtime from a
@@ -50,6 +54,43 @@ struct ModelProviderSettingsView: View {
         }
       }
 
+      Section("Local Ollama") {
+        HStack(alignment: .top) {
+          ollamaStatusLabel
+          Spacer()
+          HStack(spacing: 8) {
+            Button(isProbingOllama ? "Checking…" : "Refresh") {
+              Task { await probeOllama() }
+            }
+            .disabled(isProbingOllama)
+            Button("Use local Ollama") {
+              Task { await useLocalOllama() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isProbingOllama)
+            .accessibilityIdentifier("use-local-ollama")
+          }
+        }
+        if let models = ollamaProbe?.modelNames, !models.isEmpty {
+          Picker("Installed Ollama model", selection: $selectedOllamaModel) {
+            ForEach(models, id: \.self) { model in
+              Text(model).tag(model)
+            }
+          }
+          .pickerStyle(.menu)
+          .accessibilityIdentifier("ollama-model-picker")
+          .onChange(of: selectedOllamaModel) { _, newValue in
+            guard !newValue.isEmpty else { return }
+            localModel = newValue
+          }
+        }
+        Text(
+          "Preset endpoint: \(LocalModelConfiguration.ollamaBaseURL) · No API key required. Discovers installed models from /api/tags."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+
       Section("Otto Harness model providers") {
         Picker("Configure provider", selection: $provider) {
           ForEach(OttoHarnessProvider.allCases) { candidate in
@@ -64,10 +105,18 @@ struct ModelProviderSettingsView: View {
         }
 
         if provider == .local {
-          TextField("API base URL (e.g. http://127.0.0.1:11434/v1)", text: $localURL)
-            .textFieldStyle(.roundedBorder)
-            .textContentType(.URL)
-            .accessibilityIdentifier("local-model-url")
+          HStack {
+            TextField("API base URL (e.g. http://127.0.0.1:11434/v1)", text: $localURL)
+              .textFieldStyle(.roundedBorder)
+              .textContentType(.URL)
+              .accessibilityIdentifier("local-model-url")
+            Button("Ollama preset") {
+              localURL = LocalModelConfiguration.ollamaBaseURL
+              Task { await fetchLocalModels() }
+            }
+            .disabled(isFetchingLocalModels)
+            .help("Fill in the local Ollama endpoint (\(LocalModelConfiguration.ollamaBaseURL))")
+          }
           HStack {
             TextField("Model ID (e.g. qwen3:8b)", text: $localModel)
               .textFieldStyle(.roundedBorder)
@@ -94,7 +143,7 @@ struct ModelProviderSettingsView: View {
           .foregroundStyle(.secondary)
           if hasLocalSettings {
             Label("Local endpoint configured", systemImage: "checkmark.circle.fill")
-              .foregroundStyle(.green)
+              .foregroundStyle(palette.signal)
           }
         }
 
@@ -160,6 +209,7 @@ struct ModelProviderSettingsView: View {
     .formStyle(.grouped)
     .task { await refresh() }
     .task { await checkRuntime() }
+    .task { await probeOllama() }
   }
 
   @ViewBuilder
@@ -168,7 +218,7 @@ struct ModelProviderSettingsView: View {
     case .installed(let path, let version):
       VStack(alignment: .leading, spacing: 3) {
         Label("Runtime ready · \(version)", systemImage: "checkmark.circle.fill")
-          .foregroundStyle(.green)
+          .foregroundStyle(palette.signal)
         Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
       }
       .accessibilityIdentifier("harness-runtime-ready")
@@ -189,6 +239,114 @@ struct ModelProviderSettingsView: View {
     isCheckingRuntime = true
     defer { isCheckingRuntime = false }
     runtimeStatus = await OpenAIDirectAdapter().detectInstallation()
+  }
+
+  @ViewBuilder
+  private var ollamaStatusLabel: some View {
+    if isProbingOllama, ollamaProbe == nil {
+      Label("Checking local Ollama (127.0.0.1:11434)…", systemImage: "hourglass")
+        .foregroundStyle(.secondary)
+    } else if let probe = ollamaProbe, probe.isRunning {
+      if probe.modelNames.isEmpty {
+        VStack(alignment: .leading, spacing: 3) {
+          Label("Ollama running · No models pulled yet", systemImage: "exclamationmark.circle")
+            .foregroundStyle(palette.amber)
+          Text("Run `ollama pull llama3.2` in Terminal, then click Refresh.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityIdentifier("ollama-status-empty")
+      } else {
+        VStack(alignment: .leading, spacing: 3) {
+          Label(
+            "Ollama running · \(probe.modelNames.count) model\(probe.modelNames.count == 1 ? "" : "s") installed",
+            systemImage: "checkmark.circle.fill"
+          )
+          .foregroundStyle(palette.signal)
+          Text(probe.endpointURL.absoluteString)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        .accessibilityIdentifier("ollama-status-running")
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 3) {
+        Label("Ollama not detected on 127.0.0.1:11434", systemImage: "circle")
+          .foregroundStyle(.secondary)
+        Text("Start Ollama on this Mac to discover and use local models without an API key.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .accessibilityIdentifier("ollama-status-offline")
+    }
+  }
+
+  private func probeOllama() async {
+    isProbingOllama = true
+    defer { isProbingOllama = false }
+    let result = await OllamaModelDiscovery.probe()
+    ollamaProbe = result
+    if !result.modelNames.isEmpty {
+      if selectedOllamaModel.isEmpty || !result.modelNames.contains(selectedOllamaModel) {
+        if let saved = LocalModelConfiguration.load(), saved.isOllamaEndpoint,
+          result.modelNames.contains(saved.modelID)
+        {
+          selectedOllamaModel = saved.modelID
+        } else {
+          selectedOllamaModel = result.modelNames[0]
+        }
+      }
+    }
+  }
+
+  private func useLocalOllama() async {
+    provider = .local
+    localURL = LocalModelConfiguration.ollamaBaseURL
+    await probeOllama()
+    guard let probe = ollamaProbe else { return }
+    guard probe.isRunning else {
+      message =
+        "Ollama preset selected. Start Ollama on this Mac, then click Use local Ollama to save an installed model."
+      isError = false
+      return
+    }
+    guard !probe.modelNames.isEmpty else {
+      message =
+        "Ollama is running at \(LocalModelConfiguration.ollamaBaseURL), but no models are installed yet. Pull a model (e.g. `ollama pull llama3.2`), then click Refresh."
+      isError = false
+      return
+    }
+    let primary =
+      probe.modelNames.contains(selectedOllamaModel)
+      ? selectedOllamaModel : probe.modelNames[0]
+    selectedOllamaModel = primary
+    applyOllamaSelection(primaryModel: primary, installedModels: probe.modelNames)
+  }
+
+  private func applyOllamaSelection(primaryModel: String, installedModels: [String]) {
+    do {
+      let configuration = try LocalModelConfiguration.ollamaPreset(
+        modelID: primaryModel, additionalModelIDs: installedModels)
+      configuration.save()
+      localURL = configuration.baseURL.absoluteString
+      localModel = configuration.modelID
+      localChoices = OllamaModelDiscovery.normalizeModelNames(
+        localChoices + configuration.modelIDs)
+      chosenLocalModels = Set(configuration.modelIDs)
+      hasLocalSettings = true
+      ProviderModelCatalogStore.shared.invalidate()
+      onLocalSaved?()
+      let count = configuration.modelIDs.count
+      message =
+        count == 1
+        ? "Local Ollama configured (\(configuration.modelID)). Available under Otto Harness → Model."
+        : "Local Ollama configured (\(count) models ready, default \(configuration.modelID)). Available under Otto Harness → Model."
+      isError = false
+    } catch {
+      message = error.localizedDescription
+      isError = true
+    }
   }
 
   private var localModelChoices: some View {
@@ -244,7 +402,7 @@ struct ModelProviderSettingsView: View {
       if !typed.isEmpty {
         key = typed
       } else if let saved = LocalModelConfiguration.load(),
-        Self.sameServer(saved.baseURL, probe.baseURL)
+        saved.usesStoredAPIKey, Self.sameServer(saved.baseURL, probe.baseURL)
       {
         key = try await secrets.value(for: OttoHarnessProvider.local.credentialKey) ?? ""
       } else {
@@ -275,7 +433,7 @@ struct ModelProviderSettingsView: View {
     }
   }
 
-  private static func sameServer(_ first: URL, _ second: URL) -> Bool {
+  private nonisolated static func sameServer(_ first: URL, _ second: URL) -> Bool {
     func port(_ url: URL) -> Int? { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
     return first.scheme?.lowercased() == second.scheme?.lowercased()
       && first.host?.lowercased() == second.host?.lowercased() && port(first) == port(second)
@@ -283,8 +441,19 @@ struct ModelProviderSettingsView: View {
 
   private func save() async {
     do {
-      try await secrets.set(
-        apiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: provider.credentialKey)
+      let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+      let localConfiguration: LocalModelConfiguration?
+      if provider == .local {
+        localConfiguration = try localConfigurationForSaving(enableStoredAPIKey: !key.isEmpty)
+      } else {
+        localConfiguration = nil
+      }
+      try await secrets.set(key, for: provider.credentialKey)
+      if let localConfiguration {
+        localConfiguration.save()
+        ProviderModelCatalogStore.shared.invalidate()
+        onLocalSaved?()
+      }
       apiKey = ""
       message = "\(provider.displayName) key saved."
       isError = false
@@ -298,11 +467,7 @@ struct ModelProviderSettingsView: View {
 
   private func saveLocal() {
     do {
-      let chosen = localChoices.filter(chosenLocalModels.contains)
-      let primary = localModel.trimmingCharacters(in: .whitespacesAndNewlines)
-      let configuration = try LocalModelConfiguration(
-        baseURL: localURL, modelID: primary.isEmpty ? chosen.first ?? "" : primary,
-        additionalModelIDs: chosen)
+      let configuration = try localConfigurationForSaving()
       configuration.save()
       localURL = configuration.baseURL.absoluteString
       localModel = configuration.modelID
@@ -323,6 +488,17 @@ struct ModelProviderSettingsView: View {
       message = error.localizedDescription
       isError = true
     }
+  }
+
+  private func localConfigurationForSaving(enableStoredAPIKey: Bool = false) throws
+    -> LocalModelConfiguration
+  {
+    let chosen = localChoices.filter(chosenLocalModels.contains)
+    let primary = localModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    return try LocalModelConfiguration.edited(
+      baseURL: localURL, modelID: primary.isEmpty ? chosen.first ?? "" : primary,
+      additionalModelIDs: chosen, previous: LocalModelConfiguration.load(),
+      enableStoredAPIKey: enableStoredAPIKey)
   }
 
   private func remove() async {

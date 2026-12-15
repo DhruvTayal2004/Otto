@@ -89,6 +89,156 @@ struct OrchestrationCoordinatorTests {
     #expect(await reviewer.reviewCount == 2)
   }
 
+  @Test("Checkpoint failure stops coordination before review and never advances memory")
+  func checkpointFailureStopsAndRequiresRecovery() async throws {
+    let fixture = fixtureURL()
+    defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+    let writer = FailingCheckpointWriter(failAt: 4)
+    let store = OrchestrationRunStore(fileURL: fixture, write: writer.write)
+    _ = try await store.create(
+      OrchestrationRun(
+        objective: "Do not lose a completed worker", acceptanceCriteria: ["Durable result"],
+        assignments: [OrchestrationAssignment(title: "Worker", expectedOutput: "Result")],
+        reviewer: .simplicityAware(provider: .codex), permissionGrant: .workspaceWrite,
+        spendPolicy: OrchestrationSpendPolicy(maximumWorkers: 1)))
+    let reviewer = RecordingReviewer()
+    await #expect(throws: (any Error).self) {
+      try await OrchestrationCoordinator(store: store, scheduler: AgentResourceScheduler())
+        .run(worker: RecordingWorker(), reviewer: reviewer)
+    }
+    #expect(await reviewer.reviewCount == 0)
+    let memory = try #require(await store.current())
+    #expect(memory.phase == .workers)
+    #expect(memory.assignments[0].result == nil)
+    let recovered = OrchestrationRunStore(fileURL: fixture)
+    let durable = try #require(await recovered.current())
+    #expect(durable.phase == memory.phase)
+    #expect(durable.checkpointSequence == memory.checkpointSequence)
+    #expect(durable.assignments == memory.assignments)
+    let worker = RecordingWorker()
+    let stopped = try await OrchestrationCoordinator(
+      store: recovered, scheduler: AgentResourceScheduler()
+    )
+    .run(worker: worker, reviewer: reviewer)
+    #expect(stopped.phase == .needsUser)
+    #expect(await worker.executionCount == 0)
+  }
+
+  @Test("Failed create and transition do not publish uncommitted state")
+  func failedWritesLeaveLastDurableCheckpoint() async throws {
+    let fixture = fixtureURL()
+    defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+    let contract = OrchestrationRun(
+      objective: "Keep disk and memory aligned", acceptanceCriteria: ["No uncommitted state"],
+      assignments: [OrchestrationAssignment(title: "Worker", expectedOutput: "Result")],
+      reviewer: .simplicityAware(provider: .codex), permissionGrant: .workspaceWrite,
+      spendPolicy: OrchestrationSpendPolicy(maximumWorkers: 1))
+    let failedCreate = OrchestrationRunStore(
+      fileURL: fixture,
+      write: { _, _ in
+        throw CocoaError(.fileWriteOutOfSpace)
+      })
+    await #expect(throws: (any Error).self) { try await failedCreate.create(contract) }
+    #expect(try await failedCreate.current() == nil)
+    let writer = FailingCheckpointWriter(failAt: 2)
+    let store = OrchestrationRunStore(fileURL: fixture, write: writer.write)
+    _ = try await store.create(contract)
+    await #expect(throws: (any Error).self) { try await store.beginWorkers() }
+    #expect(try await store.current() == contract)
+    let durable = try #require(await OrchestrationRunStore(fileURL: fixture).current())
+    #expect(durable.id == contract.id)
+    #expect(durable.phase == contract.phase)
+    #expect(durable.checkpointSequence == contract.checkpointSequence)
+  }
+
+  @Test("A worker result and its spend share one idempotent checkpoint")
+  func resultAndSpendAreAtomic() async throws {
+    let fixture = fixtureURL()
+    defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+    let assignment = OrchestrationAssignment(title: "Worker", expectedOutput: "Result")
+    let store = OrchestrationRunStore(fileURL: fixture)
+    _ = try await store.create(
+      OrchestrationRun(
+        objective: "Account once", acceptanceCriteria: ["Spend committed with output"],
+        assignments: [assignment], reviewer: .simplicityAware(provider: .codex),
+        permissionGrant: .workspaceWrite, spendPolicy: OrchestrationSpendPolicy(maximumWorkers: 1)))
+    _ = try await store.beginWorkers()
+    let execution = UUID()
+    _ = try await store.claimAssignment(assignmentID: assignment.id, executionID: execution)
+    let first = try await store.recordWorkerResult(
+      assignmentID: assignment.id, result: "Done", succeeded: true,
+      executionID: execution, estimatedCost: 2)
+    #expect(first.spendPolicy.effectiveKnownSpend == 2)
+    let durable = try #require(await OrchestrationRunStore(fileURL: fixture).current())
+    #expect(durable.assignments == first.assignments)
+    #expect(durable.checkpointSequence == first.checkpointSequence)
+    #expect(durable.spendPolicy == first.spendPolicy)
+    let replay = try await store.recordWorkerResult(
+      assignmentID: assignment.id, result: "Done", succeeded: true,
+      executionID: execution, estimatedCost: 2)
+    #expect(replay == first)
+  }
+
+  @Test("Corrupt checkpoints continue to fail until repaired")
+  func corruptLoadDoesNotBecomeEmptyOnSecondRead() async throws {
+    let fixture = fixtureURL()
+    defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+    try FileManager.default.createDirectory(
+      at: fixture.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("bad json".utf8).write(to: fixture)
+    let store = OrchestrationRunStore(fileURL: fixture)
+    await #expect(throws: (any Error).self) { try await store.current() }
+    await #expect(throws: (any Error).self) { try await store.current() }
+  }
+
+  @Test("Review checkpoint failures propagate without a false disagreement handoff")
+  func reviewWriteFailureIsNotReviewerDisagreement() async throws {
+    let fixture = fixtureURL()
+    defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+    let writer = FailingCheckpointWriter(failAt: 5)
+    let store = OrchestrationRunStore(fileURL: fixture, write: writer.write)
+    _ = try await store.create(
+      OrchestrationRun(
+        objective: "Keep a failed review checkpoint visible",
+        acceptanceCriteria: ["No false handoff"],
+        assignments: [OrchestrationAssignment(title: "Worker", expectedOutput: "Result")],
+        reviewer: .simplicityAware(provider: .codex), permissionGrant: .workspaceWrite,
+        spendPolicy: OrchestrationSpendPolicy(maximumWorkers: 1)))
+    await #expect(throws: (any Error).self) {
+      try await OrchestrationCoordinator(store: store, scheduler: AgentResourceScheduler())
+        .run(worker: RecordingWorker(), reviewer: RecordingReviewer())
+    }
+    let current = try #require(await store.current())
+    #expect(current.phase == .review)
+    #expect(current.handoff == nil)
+    let durable = try #require(await OrchestrationRunStore(fileURL: fixture).current())
+    #expect(durable.phase == current.phase)
+    #expect(durable.checkpointSequence == current.checkpointSequence)
+    #expect(durable.assignments == current.assignments)
+  }
+
+  @Test("Read permission failure does not cache an empty orchestration")
+  func deniedReadCanRecoverAfterPermissionReturns() async throws {
+    let fixture = fixtureURL()
+    let root = fixture.deletingLastPathComponent()
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let creator = OrchestrationRunStore(fileURL: fixture)
+    let contract = OrchestrationRun(
+      objective: "Recover readable state", acceptanceCriteria: ["No false empty run"],
+      assignments: [OrchestrationAssignment(title: "Worker", expectedOutput: "Result")],
+      reviewer: .simplicityAware(provider: .codex), permissionGrant: .workspaceWrite,
+      spendPolicy: OrchestrationSpendPolicy(maximumWorkers: 1))
+    _ = try await creator.create(contract)
+    let reader = OrchestrationRunStore(fileURL: fixture)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+    await #expect(throws: (any Error).self) { try await reader.current() }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    #expect(try await reader.current()?.id == contract.id)
+  }
+
   private func fixtureURL() -> URL {
     FileManager.default.temporaryDirectory
       .appending(path: "otto-coordinator-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -170,5 +320,22 @@ private struct WrongRoundReviewer: OrchestrationReviewExecutor {
       findings: [],
       simplicityFinding: "Conflicting round",
       evidence: ["review://wrong-round"])
+  }
+}
+
+private final class FailingCheckpointWriter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  private let failAt: Int
+  init(failAt: Int) { self.failAt = failAt }
+  func write(_ data: Data, _ url: URL) throws {
+    let fail = lock.withLock {
+      count += 1
+      return count == failAt
+    }
+    if fail { throw CocoaError(.fileWriteOutOfSpace) }
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try data.write(to: url, options: .atomic)
   }
 }

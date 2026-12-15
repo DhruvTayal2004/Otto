@@ -1138,7 +1138,8 @@ public final class TelegramConnector: ObservableObject {
         let opened: BotOpenOutput
         do {
           opened = try await services.controlSendPrompt(
-            to: bot.id.uuidString, prompt: next.text, hiddenContext: next.context)
+            to: bot.id.uuidString, prompt: next.text, hiddenContext: next.context,
+            queueIfBusy: false)
         } catch RuntimeError.invalidTransition {
           // The bot took other work between the check and the send. Wait for that run instead.
           try? await Task.sleep(for: .seconds(2))
@@ -1159,11 +1160,19 @@ public final class TelegramConnector: ObservableObject {
           previousAssistantIDs: previousAssistantIDs, client: next.client, chat: next.chat,
           window: connector.followWindow)
         guard case .stillRunning(let runID) = outcome, !Task.isCancelled else { continue }
+        // Reserve the handoff before sending its status. The transport can suspend after
+        // publishing that message, and disconnect can clear the reservation while it waits.
+        let follower = UUID()
+        connector.lateFollows[bot.id] = follower
         try? await next.client.send(Self.stillWorkingReply, to: next.chat)
+        guard !Task.isCancelled, connector.lateFollows[bot.id] == follower else {
+          if connector.lateFollows[bot.id] == follower { connector.lateFollows[bot.id] = nil }
+          return
+        }
         connector.followLate(
           agentID: opened.agentID, bot: bot, previousRunID: previousRunID, runID: runID,
           previousAssistantIDs: previousAssistantIDs, request: next.text,
-          client: next.client, chat: next.chat)
+          client: next.client, chat: next.chat, follower: follower)
       }
     }
   }
@@ -1175,10 +1184,9 @@ public final class TelegramConnector: ObservableObject {
   /// the connection like any message task.
   private func followLate(
     agentID: UUID, bot: AgentProfile, previousRunID: UUID?, runID: UUID?,
-    previousAssistantIDs: Set<UUID>, request: String, client: TelegramBotTransport, chat: Int64
+    previousAssistantIDs: Set<UUID>, request: String, client: TelegramBotTransport, chat: Int64,
+    follower: UUID
   ) {
-    let follower = UUID()
-    lateFollows[bot.id] = follower
     track { connector in
       defer {
         if connector.lateFollows[bot.id] == follower { connector.lateFollows[bot.id] = nil }

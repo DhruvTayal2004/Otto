@@ -815,7 +815,9 @@ struct ChatWorkspaceView: View {
                 )
                 if !collapsedGroups.contains(.bots) {
                   if unassignedBots.isEmpty {
-                    if sidebarQueryText.isEmpty && teams.isEmpty && sections.isEmpty && pinnedCEO == nil {
+                    if sidebarQueryText.isEmpty && teams.isEmpty && sections.isEmpty
+                      && pinnedCEO == nil
+                    {
                       sidebarEmpty(
                         title: "No bots yet",
                         detail: "Hire a durable teammate. Its chat stays pinned here."
@@ -2044,7 +2046,9 @@ struct ChatWorkspaceView: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel(showingWorkPanel ? "Hide side panel" : "Side panel")
-      .help(showingWorkPanel ? "Hide side work panel" : "Open side panel (Browser, Files, Terminal, Settings)")
+      .help(
+        showingWorkPanel
+          ? "Hide side work panel" : "Open side panel (Browser, Files, Terminal, Settings)")
     }.padding(.horizontal, 16).padding(.vertical, 8)
   }
 
@@ -2234,11 +2238,12 @@ struct ChatWorkspaceView: View {
         return "Bot"
       }()
       let execNodeID = ticket.activeExecutionNodeID
-      let needsUser = execNodeID.map { id in
-        services.attentionItems.contains {
-          $0.nodeID == id && ($0.state == .waitingUser || $0.state == .waitingPermission)
-        }
-      } ?? false
+      let needsUser =
+        execNodeID.map { id in
+          services.attentionItems.contains {
+            $0.nodeID == id && ($0.state == .waitingUser || $0.state == .waitingPermission)
+          }
+        } ?? false
       return ActiveDelegationItem(
         id: ticket.id,
         label: ticket.label,
@@ -2986,7 +2991,8 @@ struct ChatWorkspaceView: View {
 
   private func workFilePaths(for node: OttoNode) -> [String] {
     let fromTurn = services.turnChanges[node.id]?.files.map(\.path) ?? []
-    let fromResult = services.fleetStore.snapshot(for: node.id)?.structuredResult?.filesChanged ?? []
+    let fromResult =
+      services.fleetStore.snapshot(for: node.id)?.structuredResult?.filesChanged ?? []
     var seen = Set<String>()
     var ordered: [String] = []
     for path in (fromTurn + fromResult).reversed() {
@@ -4894,7 +4900,7 @@ struct HireBotSheet: View {
     .background(palette.surface)
     .animation(OttoMotion.moderate.enter, value: showingAdvanced)
     .task(id: catalogStore.request(for: provider, accountID: modelAccountID)) {
-      await catalogStore.load(provider, accountID: modelAccountID)?.value
+      await catalogStore.load(provider, accountID: modelAccountID, force: true)?.value
     }
     .task {
       scanningProviders = true
@@ -5370,17 +5376,27 @@ struct HireBotSheet: View {
         }
       }
     }
-    if !modelOptions.isEmpty {
+    if !modelOptions.isEmpty || ProviderModelCatalogStore.isDiscovered(provider) {
       VStack(alignment: .leading, spacing: 7) {
-        advancedLabel("MODEL")
-        Picker("Model", selection: $model) {
-          Text("Provider default").tag("")
-          ForEach(modelOptions, id: \.id) { option in
-            Text(option.displayName).tag(option.id)
+        HStack {
+          advancedLabel("MODEL")
+          Spacer()
+          if ProviderModelCatalogStore.isDiscovered(provider) {
+            Button("Refresh models") {
+              catalogStore.load(provider, accountID: modelAccountID, force: true)
+            }
           }
         }
-        .labelsHidden()
-        .onChange(of: model) { _, _ in alignSelections(for: provider) }
+        if !modelOptions.isEmpty {
+          Picker("Model", selection: $model) {
+            Text("Provider default").tag("")
+            ForEach(modelOptions, id: \.id) { option in
+              Text(option.displayName).tag(option.id)
+            }
+          }
+          .labelsHidden()
+          .onChange(of: model) { _, _ in alignSelections(for: provider) }
+        }
       }
     }
   }

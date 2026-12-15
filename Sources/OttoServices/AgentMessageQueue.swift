@@ -10,59 +10,158 @@ import OttoRuntime
 /// the whole prompt.
 @MainActor
 public final class AgentMessageQueue: ObservableObject {
+  public enum DeliveryError: Error {
+    case notAccepted(String)
+  }
   public struct Message: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let text: String
   }
 
+  private struct Checkpoint: Codable {
+    var version = 1
+    var pending: [UUID: [Message]]
+    var inFlight: [UUID: [Message]]
+    var uncertain: Set<UUID>
+  }
+
   @Published public private(set) var messages: [UUID: [Message]] = [:]
   @Published public private(set) var paused: Set<UUID> = []
   @Published public private(set) var errors: [UUID: String] = [:]
+  @Published public private(set) var persistenceError: String?
+  @Published public private(set) var uncertainMessageIDs: Set<UUID> = []
   private var claimed: [UUID: [Message]] = [:]
   private var tasks: [UUID: Task<Void, Never>] = [:]
   private let url: URL?
   private let state: @MainActor (UUID) async -> AgentLifecycleState?
   private let send: @MainActor (UUID, String) async throws -> Void
+  private let write: @MainActor (Data, URL) throws -> Void
+  private var loadFailed = false
 
   public init(
     url: URL? = nil,
     state: @escaping @MainActor (UUID) async -> AgentLifecycleState?,
-    send: @escaping @MainActor (UUID, String) async throws -> Void
+    send: @escaping @MainActor (UUID, String) async throws -> Void,
+    write: @escaping @MainActor (Data, URL) throws -> Void = { data, url in
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: url, options: .atomic)
+    }
   ) {
     self.url = url
     self.state = state
     self.send = send
-    if let url, let data = try? Data(contentsOf: url),
-      let restored = try? JSONDecoder().decode([UUID: [Message]].self, from: data)
-    {
-      messages = restored
-      paused = Set(restored.filter { !$0.value.isEmpty }.keys)
+    self.write = write
+    if let url {
+      do {
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode(Checkpoint.self, from: data) {
+          guard saved.version == 1 else { throw CocoaError(.coderReadCorrupt) }
+          messages = saved.pending
+          uncertainMessageIDs = saved.uncertain
+          for (id, batch) in saved.inFlight {
+            messages[id, default: []].insert(contentsOf: batch, at: 0)
+            uncertainMessageIDs.formUnion(batch.map(\.id))
+          }
+        } else {
+          messages = try decoder.decode([UUID: [Message]].self, from: data)
+        }
+        paused = Set(messages.filter { !$0.value.isEmpty }.keys)
+        for id in paused where hasUncertain(id) { errors[id] = Self.uncertainNotice }
+      } catch let error as CocoaError
+        where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+      {
+        // A missing file is an empty queue; an unreadable file must never be treated as one.
+      } catch {
+        loadFailed = true
+        persistenceError =
+          "Saved queue could not be read. The original file has been preserved: \(error.localizedDescription)"
+      }
     }
   }
 
-  public func enqueue(agentID: UUID, text: String) {
-    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-    messages[agentID, default: []].append(Message(id: UUID(), text: text))
-    persist(agentID)
+  @discardableResult
+  public func enqueue(agentID: UUID, text: String) -> Bool {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+    let message = Message(id: UUID(), text: text)
+    messages[agentID, default: []].append(message)
+    guard persist(agentID) else {
+      messages[agentID]?.removeAll { $0.id == message.id }
+      paused.insert(agentID)
+      return false
+    }
     schedule(agentID)
+    return true
   }
 
   /// Pending internal notices still dispatch and persist, but never appear as user drafts.
   public func visibleMessages(agentID: UUID) -> [Message] {
     messages[agentID, default: []].compactMap { message in
-      guard let text = PromptSubmission.visibleUserText(message.text) else { return nil }
+      guard let text = PromptSubmission.visibleUserText(message.text) else {
+        return uncertainMessageIDs.contains(message.id)
+          ? Message(id: message.id, text: "Background completion notice with uncertain delivery")
+          : nil
+      }
       return Message(id: message.id, text: text)
     }
   }
 
+  /// True while at least one queued or in-flight message is waiting for `agentID`.
+  public func hasPending(agentID: UUID) -> Bool {
+    messages[agentID]?.isEmpty == false || claimed[agentID]?.isEmpty == false
+  }
+
+  /// Number of user-visible queued prompts waiting for `agentID`.
+  public func pendingVisibleCount(agentID: UUID) -> Int {
+    visibleMessages(agentID: agentID).count
+  }
+
   public func remove(agentID: UUID, messageID: UUID) {
     // A claimed item is already being dispatched; it is no longer in the pending list.
+    guard messages[agentID]?.contains(where: { $0.id == messageID }) == true else { return }
+    let previous = messages[agentID]
+    let previousUncertain = uncertainMessageIDs
     messages[agentID]?.removeAll { $0.id == messageID }
+    uncertainMessageIDs.remove(messageID)
+    guard persist(agentID) else {
+      messages[agentID] = previous
+      uncertainMessageIDs = previousUncertain
+      paused.insert(agentID)
+      return
+    }
     if messages[agentID]?.isEmpty != false, claimed[agentID]?.isEmpty != false {
       paused.remove(agentID)
       errors[agentID] = nil
     }
-    persist(agentID)
+  }
+
+  /// Removes all user-visible queued messages for `agentID` while leaving internal notices intact.
+  @discardableResult
+  public func clearVisible(agentID: UUID) -> Int {
+    guard var existing = messages[agentID], !existing.isEmpty else { return 0 }
+    let original = existing
+    let before = existing.count
+    let previousUncertain = uncertainMessageIDs
+    existing.removeAll {
+      PromptSubmission.visibleUserText($0.text) != nil || uncertainMessageIDs.contains($0.id)
+    }
+    let removed = before - existing.count
+    guard removed > 0 else { return 0 }
+    messages[agentID] = existing.isEmpty ? nil : existing
+    let retained = Set(existing.map(\.id))
+    uncertainMessageIDs.subtract(original.map(\.id).filter { !retained.contains($0) })
+    guard persist(agentID) else {
+      messages[agentID] = original
+      uncertainMessageIDs = previousUncertain
+      paused.insert(agentID)
+      return 0
+    }
+    if messages[agentID]?.isEmpty != false, claimed[agentID]?.isEmpty != false {
+      paused.remove(agentID)
+      errors[agentID] = nil
+    }
+    return removed
   }
 
   public func pause(_ agentID: UUID) {
@@ -76,6 +175,12 @@ public final class AgentMessageQueue: ObservableObject {
   }
 
   public func resume(_ agentID: UUID) {
+    guard !hasUncertain(agentID) else {
+      errors[agentID] = Self.uncertainNotice
+      paused.insert(agentID)
+      return
+    }
+    guard persist(agentID) else { return }
     paused.remove(agentID)
     errors[agentID] = nil
     schedule(agentID, restarting: true)
@@ -115,19 +220,34 @@ public final class AgentMessageQueue: ObservableObject {
       let batch = Self.batch(pending)
       self.claimed[agentID] = batch
       self.messages[agentID]?.removeFirst(batch.count)
+      guard self.persist(agentID) else {
+        self.claimed[agentID] = nil
+        self.messages[agentID, default: []].insert(contentsOf: batch, at: 0)
+        self.paused.insert(agentID)
+        return
+      }
       // Keep the claimed messages on disk until the provider accepts them.
       do {
         try await self.send(agentID, Self.prompt(joining: batch))
         self.claimed[agentID] = nil
-        delivered = true
-        self.persist(agentID)
+        if self.persist(agentID) {
+          delivered = true
+        } else {
+          self.messages[agentID, default: []].insert(contentsOf: batch, at: 0)
+          self.uncertainMessageIDs.formUnion(batch.map(\.id))
+          self.errors[agentID] = Self.uncertainNotice
+          self.paused.insert(agentID)
+        }
       } catch {
         self.claimed[agentID] = nil
         self.messages[agentID, default: []].insert(contentsOf: batch, at: 0)
-        if !(error is CancellationError) {
-          self.paused.insert(agentID)
+        self.paused.insert(agentID)
+        if case DeliveryError.notAccepted(let reason) = error {
           self.errors[agentID] =
-            "Could not send queued \(batch.count == 1 ? "message" : "messages"): \(error.localizedDescription)"
+            "Could not send queued \(batch.count == 1 ? "message" : "messages"): \(reason)"
+        } else {
+          self.uncertainMessageIDs.formUnion(batch.map(\.id))
+          self.errors[agentID] = Self.uncertainNotice
         }
         self.persist(agentID)
       }
@@ -153,16 +273,29 @@ public final class AgentMessageQueue: ObservableObject {
     text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
   }
 
-  private func persist(_ agentID: UUID) {
-    guard let url else { return }
+  private static let uncertainNotice =
+    "A previous delivery may already have been accepted. Verify the conversation, then remove these queued messages before resuming."
+
+  private func hasUncertain(_ agentID: UUID) -> Bool {
+    messages[agentID, default: []].contains { uncertainMessageIDs.contains($0.id) }
+  }
+
+  @discardableResult
+  private func persist(_ agentID: UUID) -> Bool {
+    guard !loadFailed else {
+      errors[agentID] = persistenceError
+      return false
+    }
+    guard let url else { return true }
     do {
-      try FileManager.default.createDirectory(
-        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      var saved = messages
-      for (id, batch) in claimed { saved[id, default: []].insert(contentsOf: batch, at: 0) }
-      try JSONEncoder().encode(saved).write(to: url, options: .atomic)
+      let saved = Checkpoint(pending: messages, inFlight: claimed, uncertain: uncertainMessageIDs)
+      try write(JSONEncoder().encode(saved), url)
+      persistenceError = nil
+      return true
     } catch {
       errors[agentID] = "Queue could not be saved: \(error.localizedDescription)"
+      persistenceError = errors[agentID]
+      return false
     }
   }
 }

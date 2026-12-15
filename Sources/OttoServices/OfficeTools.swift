@@ -50,6 +50,15 @@ public struct OfficeWriteInput: Codable, Sendable {
 }
 
 public struct SheetSetCellsInput: Codable, Sendable {
+  public struct CellEntry: Codable, Sendable {
+    public var cell: String
+    public var value: String
+    public init(cell: String, value: String) {
+      self.cell = cell
+      self.value = value
+    }
+  }
+
   public var doc: String
   public var cells: [String: String]
   /// Tab name; nil is the first tab. A new name adds the tab.
@@ -58,6 +67,33 @@ public struct SheetSetCellsInput: Codable, Sendable {
     self.doc = doc
     self.cells = cells
     self.tab = tab
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case doc, cells, tab
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    doc = try container.decode(String.self, forKey: .doc)
+    tab = try container.decodeIfPresent(String.self, forKey: .tab)
+    if let entries = try? container.decode([CellEntry].self, forKey: .cells) {
+      var map: [String: String] = [:]
+      for entry in entries {
+        map[entry.cell] = entry.value
+      }
+      cells = map
+    } else {
+      cells = try container.decode([String: String].self, forKey: .cells)
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(doc, forKey: .doc)
+    let entries = cells.keys.sorted().map { CellEntry(cell: $0, value: cells[$0] ?? "") }
+    try container.encode(entries, forKey: .cells)
+    try container.encodeIfPresent(tab, forKey: .tab)
   }
 }
 
@@ -397,20 +433,34 @@ public struct SheetSetCellsTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "sheet.set_cells",
     description: """
-      Sets cells in an Otto spreadsheet: cells maps addresses to raw input, e.g. {"A1":"Month", \
-      "B2":"1200","B8":"=SUM(B2:B7)"}. An empty string clears a cell. Excel/Google Sheets functions work, including SUM, AVERAGE, \
-      COUNT, IF, IFS, IFERROR, SUMIF(S), COUNTIF(S), AVERAGEIF(S), VLOOKUP, XLOOKUP, INDEX, MATCH, \
-      ROUND, TEXT, LEFT/RIGHT/MID, TEXTJOIN, DATE, DAYS and more. The user sees changed cells \
-      highlighted. A spreadsheet can have several tabs: pass tab to write to one (a new name \
-      adds the tab; omit it for the first tab). Formulas read other tabs like Excel: \
-      =Sales!B2 or =SUM('Q1 data'!B2:B9).
+      Sets cells in an Otto spreadsheet: pass cells as an array of {"cell":"A1","value":"Month"} \
+      entries, e.g. [{"cell":"A1","value":"Month"},{"cell":"B2","value":"1200"},\
+      {"cell":"B8","value":"=SUM(B2:B7)"}]. An empty string clears a cell. Excel/Google Sheets \
+      functions work, including SUM, AVERAGE, COUNT, IF, IFS, IFERROR, SUMIF(S), COUNTIF(S), \
+      AVERAGEIF(S), VLOOKUP, XLOOKUP, INDEX, MATCH, ROUND, TEXT, LEFT/RIGHT/MID, TEXTJOIN, DATE, \
+      DAYS and more. The user sees changed cells highlighted. A spreadsheet can have several \
+      tabs: pass tab to write to one (a new name adds the tab; omit it for the first tab). \
+      Formulas read other tabs like Excel: =Sales!B2 or =SUM('Q1 data'!B2:B9).
       """,
     inputSchema: .objectSchema(
       properties: [
         "doc": docProperty,
+        // Use an array of {cell, value} objects rather than an object with object-valued
+        // additionalProperties, which Gemini's function-declaration validator rejects with 400.
         "cells": .object([
-          "type": .string("object"),
-          "additionalProperties": .object(["type": .string("string")]),
+          "type": .string("array"),
+          "description": .string(
+            "Cells to set, each with cell address (e.g. A1) and raw value or formula"),
+          "items": .object([
+            "type": .string("object"),
+            "properties": .object([
+              "cell": .stringSchema(description: "Cell address, e.g. A1 or B8"),
+              "value": .stringSchema(
+                description: "Raw value or formula, e.g. 1200 or =SUM(B2:B7). Empty string clears"),
+            ]),
+            "required": .array([.string("cell"), .string("value")]),
+            "additionalProperties": .bool(false),
+          ]),
         ]),
         "tab": .stringSchema(
           description: "Tab name, e.g. Sales. Omit for the first tab; a new name adds a tab"),

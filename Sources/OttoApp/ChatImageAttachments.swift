@@ -13,7 +13,9 @@ struct ChatImageAttachment: Identifiable, Equatable {
 struct ChatImageAttachmentStore {
   let directory: String
   static let maximumImageBytes: Int64 = 50 * 1_048_576
-  nonisolated static let supportedExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tiff", "webp", "heic"]
+  nonisolated static let supportedExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "tiff", "webp", "heic",
+  ]
   static let dropContentTypes: [UTType] = [.fileURL, .image, .png, .jpeg, .tiff, .heic]
 
   /// Handles SwiftUI `.onDrop` for file URLs (Finder/Desktop) AND raw image data / promises

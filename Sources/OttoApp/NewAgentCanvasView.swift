@@ -175,7 +175,7 @@ struct NewAgentCanvasView: View {
     .foregroundStyle(.white)
     .preferredColorScheme(.dark)
     .task(id: catalogStore.request(for: provider, accountID: effectiveAccountID)) {
-      await catalogStore.load(provider, accountID: effectiveAccountID)?.value
+      await catalogStore.load(provider, accountID: effectiveAccountID, force: true)?.value
     }
     .task {
       availability = (try? await services.providerAvailability()) ?? []
@@ -452,6 +452,12 @@ struct NewAgentCanvasView: View {
                 }
               }
             }
+          }
+        }
+        if ProviderModelCatalogStore.isDiscovered(provider) {
+          Divider()
+          Button("Refresh models") {
+            catalogStore.load(provider, accountID: effectiveAccountID, force: true)
           }
         }
       } label: {

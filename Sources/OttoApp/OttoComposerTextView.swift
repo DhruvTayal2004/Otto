@@ -122,7 +122,9 @@ struct OttoComposerTextView: NSViewRepresentable {
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
       if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-        let flags = NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command]) ?? []
+        let flags =
+          NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command])
+          ?? []
         if flags.contains(.shift) || flags.contains(.option) {
           textView.insertNewlineIgnoringFieldEditor(nil)
           return true
@@ -152,6 +154,10 @@ struct OttoComposerTextView: NSViewRepresentable {
       return false
     }
 
+    func canPasteImage() -> Bool {
+      parent.isEnabled && parent.onPasteImage != nil && Self.pasteboardContainsImage()
+    }
+
     private static func pasteboardContainsImage() -> Bool {
       let pasteboard = NSPasteboard.general
       if NSImage(pasteboard: pasteboard) != nil { return true }
@@ -168,6 +174,17 @@ final class ComposerNSTextView: NSTextView {
   weak var composerCoordinator: OttoComposerTextView.Coordinator?
   var placeholderText: String = ""
   var placeholderColor: NSColor = .secondaryLabelColor
+
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    // AppKit validates the Edit menu before dispatching Cmd-V. A plain-text NSTextView
+    // rejects image-only clipboards, even though our paste override can attach them.
+    if item.action == #selector(NSText.paste(_:)), isEditable,
+      composerCoordinator?.canPasteImage() == true
+    {
+      return true
+    }
+    return super.validateUserInterfaceItem(item)
+  }
 
   override func paste(_ sender: Any?) {
     if composerCoordinator?.handlePaste() == true { return }
@@ -200,8 +217,8 @@ final class ComposerNSTextView: NSTextView {
   }
 
   override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-    if (composerCoordinator?.parent.onDropImageURLs != nil
-      || composerCoordinator?.parent.onDropImage != nil),
+    if composerCoordinator?.parent.onDropImageURLs != nil
+      || composerCoordinator?.parent.onDropImage != nil,
       hasDroppedImage(in: sender)
     {
       return .copy
@@ -210,8 +227,8 @@ final class ComposerNSTextView: NSTextView {
   }
 
   override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-    if (composerCoordinator?.parent.onDropImageURLs != nil
-      || composerCoordinator?.parent.onDropImage != nil),
+    if composerCoordinator?.parent.onDropImageURLs != nil
+      || composerCoordinator?.parent.onDropImage != nil,
       hasDroppedImage(in: sender)
     {
       return true

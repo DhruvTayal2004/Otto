@@ -567,14 +567,18 @@ public struct AgentPromptInput: Codable, Sendable {
   public var workingDirectory: String?
   /// Required from agent callers when the target runs on a different provider account.
   public var allowCrossAccount: Bool?
+  /// When true, interrupts a busy agent mid-run and immediately redirects it with this prompt.
+  public var interrupt: Bool?
 
   public init(
-    agentID: UUID, prompt: String, workingDirectory: String? = nil, allowCrossAccount: Bool? = nil
+    agentID: UUID, prompt: String, workingDirectory: String? = nil, allowCrossAccount: Bool? = nil,
+    interrupt: Bool? = nil
   ) {
     self.agentID = agentID
     self.prompt = prompt
     self.workingDirectory = workingDirectory
     self.allowCrossAccount = allowCrossAccount
+    self.interrupt = interrupt
   }
 }
 
@@ -869,7 +873,7 @@ public struct AgentSendPromptTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "agent.send_prompt",
     description:
-      "Sends a prompt to a stable agent. Interactive agents receive it directly; completed Codex or Claude runs continue automatically in the same node.",
+      "Sends a prompt to a stable agent. Interactive agents receive it directly; completed Codex or Claude runs continue automatically in the same node. Set interrupt=true to interrupt a busy agent mid-run and redirect it immediately with this prompt.",
     inputSchema: agentPromptSchema(promptDescription: "Prompt to send"),
     outputSchema: .object(["type": .string("object")]),
     requiredScopes: [.agentControl],
@@ -986,11 +990,35 @@ public struct AgentSendPromptTool: OttoTool {
     if initial.exitCode == nil,
       ![.done, .failed, .interrupted, .stopped].contains(initial.state)
     {
-      do {
-        try await supervisor.sendPrompt(agentID: input.agentID, prompt: input.prompt)
-        return try await output(for: input.agentID, supervisor: supervisor)
-      } catch RuntimeError.transportClosed {
-        // One-shot provider CLIs close the PTY just before their exit event arrives.
+      if input.interrupt == true {
+        try await supervisor.interrupt(agentID: input.agentID, expectedRunID: initial.runID)
+        let deadline = ContinuousClock.now + .seconds(2)
+        var stoppedFallbackSent = false
+        while ContinuousClock.now < deadline {
+          let snapshot = try await supervisor.snapshot(agentID: input.agentID)
+          if let runID = initial.runID, snapshot.runID != runID {
+            throw RuntimeError.staleRun(runID)
+          }
+          if snapshot.exitCode != nil || snapshot.state == .idle { break }
+          if !stoppedFallbackSent, ContinuousClock.now > deadline - .seconds(1) {
+            stoppedFallbackSent = true
+            try await supervisor.stop(agentID: input.agentID, expectedRunID: initial.runID)
+          }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        if let latest = try? await supervisor.snapshot(agentID: input.agentID),
+          latest.exitCode == nil, latest.state == .idle
+        {
+          try await supervisor.sendPrompt(agentID: input.agentID, prompt: input.prompt)
+          return try await output(for: input.agentID, supervisor: supervisor)
+        }
+      } else {
+        do {
+          try await supervisor.sendPrompt(agentID: input.agentID, prompt: input.prompt)
+          return try await output(for: input.agentID, supervisor: supervisor)
+        } catch RuntimeError.transportClosed {
+          // One-shot provider CLIs close the PTY just before their exit event arrives.
+        }
       }
     }
 
@@ -1517,6 +1545,10 @@ private func agentPromptSchema(promptDescription: String) -> JSONValue {
       "allowCrossAccount": .booleanSchema(
         description:
           "Set only after the user approved handing work to an agent on a different provider account"
+      ),
+      "interrupt": .booleanSchema(
+        description:
+          "Set true to interrupt a busy agent mid-run and redirect it immediately with this prompt"
       ),
     ],
     required: ["agentID", "prompt"]

@@ -25,6 +25,7 @@ struct OttoApp: App {
   // Settings reopens on the page it was last on, as System Settings does.
   @AppStorage(OttoSettingsPage.storageKey) private var selectedSettingsPageRaw =
     OttoSettingsPage.voice.rawValue
+  @State private var didScheduleCachePrune = false
 
   init() {
     // The Muse → Otto rename moves app folders and imports preferences. It must finish before
@@ -298,6 +299,7 @@ struct OttoApp: App {
         spaces.startActive()
         DevelopmentAutoReloader.startIfNeeded()
         updates.startAutomaticChecks()
+        scheduleBackgroundCachePruneIfNeeded()
       }
       .onReceive(
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -329,10 +331,24 @@ struct OttoApp: App {
       #endif
   }
 
+  private func scheduleBackgroundCachePruneIfNeeded() {
+    guard !didScheduleCachePrune else { return }
+    didScheduleCachePrune = true
+    let workspacePaths = Array(
+      Set(spaces.opened.map { $0.services.defaultWorkspacePath } + [services.defaultWorkspacePath]))
+    Task.detached(priority: .utility) {
+      try? await Task.sleep(for: OttoCacheCleaner.defaultStartupDelay)
+      guard !Task.isCancelled else { return }
+      let cleaner = OttoCacheCleaner(locations: .live(workspacePaths: workspacePaths))
+      _ = cleaner.runAutomaticPruneIfDue()
+    }
+  }
+
 }
 
 enum OttoSettingsPage: String, CaseIterable, Identifiable {
-  case voice, shortcuts, appearance, notifications, agentDock, ottoOnScreen, desktop, agents, models,
+  case voice, shortcuts, appearance, notifications, agentDock, ottoOnScreen, desktop, agents,
+    models,
     accounts, summarizer, websites, connectors, cloud, backup
 
   static let storageKey = "otto.settings.selectedPage"
@@ -355,7 +371,7 @@ enum OttoSettingsPage: String, CaseIterable, Identifiable {
     case .websites: "Websites"
     case .connectors: "Connectors"
     case .cloud: "Cloud"
-    case .backup: "Backup"
+    case .backup: "Backup & Storage"
     }
   }
 

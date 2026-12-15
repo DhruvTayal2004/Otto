@@ -81,10 +81,13 @@ struct LocalModelConfigurationTests {
       baseURL: "http://10.0.0.2:8000/v1", modelID: "deepseek-local")
     expected.save(defaults: defaults)
     #expect(LocalModelConfiguration.load(defaults: defaults) == expected)
+    let stored = try #require(defaults.persistentDomain(forName: name))
     #expect(
-      defaults.dictionaryRepresentation().keys.allSatisfy {
-        !$0.localizedCaseInsensitiveContains("api-key")
-      })
+      Set(stored.keys) == [
+        LocalModelConfiguration.baseURLKey, LocalModelConfiguration.modelIDKey,
+        LocalModelConfiguration.modelIDsKey, LocalModelConfiguration.usesStoredAPIKeyKey,
+      ])
+    #expect(stored[LocalModelConfiguration.usesStoredAPIKeyKey] as? Bool == true)
     #expect(
       OttoHarnessModelSelection.resolve("local/deepseek-local")
         == OttoHarnessModelSelection(provider: .local, modelID: "deepseek-local"))

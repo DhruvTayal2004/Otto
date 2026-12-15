@@ -193,6 +193,77 @@ struct GitWorktreeManagerTests {
         == "local uncommitted\n")
   }
 
+  @Test(
+    "Prunes .build directories in worktrees without touching sources and cleans them on removal")
+  func prunesWorktreeBuildDirectory() async throws {
+    let root = URL(fileURLWithPath: "/tmp/otto-git-build-\(UUID().uuidString.prefix(10))")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try runGit(["init"], at: root)
+    try runGit(["config", "user.email", "otto@example.invalid"], at: root)
+    try runGit(["config", "user.name", "Otto Tests"], at: root)
+    try Data(".build/\n".utf8).write(to: root.appending(path: ".gitignore"))
+    try Data("baseline\n".utf8).write(to: root.appending(path: "README.md"))
+    try runGit(["add", ".gitignore", "README.md"], at: root)
+    try runGit(["commit", "-m", "baseline"], at: root)
+
+    let manager = GitWorktreeManager(
+      repositoryPath: root.path,
+      worktreeRootPath: root.appending(path: "worktrees").path
+    )
+    let handle = try await manager.create(name: "Build cache")
+    let worktree = URL(fileURLWithPath: handle.path)
+    let buildDir = worktree.appending(path: ".build", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+    let artifact = buildDir.appending(path: "output.o")
+    try Data(repeating: 0x55, count: 2_048).write(to: artifact)
+
+    let lock = buildDir.appending(path: ".lock")
+    try Data().write(to: lock)
+    #expect(try await manager.pruneBuildDirectory(in: handle) == 0)
+    do {
+      try await manager.cleanup(handle)
+      Issue.record("Cleanup must retain a worktree with an unknown build lock owner")
+    } catch WorktreeError.activeBuild {
+      #expect(FileManager.default.fileExists(atPath: handle.path))
+    }
+    try FileManager.default.removeItem(at: lock)
+
+    let snapshot = buildDir.appending(path: "swift-source.nosync")
+    try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+    let externalLock = root.appending(path: "custom-state/person-selected-task/active.lock")
+    try FileManager.default.createDirectory(at: externalLock, withIntermediateDirectories: true)
+    try Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8).write(
+      to: externalLock.appending(path: "pid"))
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -24 * 3600)], ofItemAtPath: snapshot.path)
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date(timeIntervalSinceNow: -24 * 3600)], ofItemAtPath: buildDir.path)
+    #expect(try await manager.pruneBuildDirectory(in: handle) == 0)
+    do {
+      try await manager.cleanup(handle)
+      Issue.record(
+        "Cleanup must retain a source snapshot even when the build uses a custom external task lock"
+      )
+    } catch WorktreeError.activeBuild {
+      #expect(FileManager.default.fileExists(atPath: snapshot.path))
+    }
+    try FileManager.default.removeItem(at: snapshot)
+
+    let reclaimed = try await manager.pruneBuildDirectory(in: handle)
+    #expect(reclaimed == 2_048)
+    #expect(!FileManager.default.fileExists(atPath: buildDir.path))
+    #expect(FileManager.default.fileExists(atPath: worktree.appending(path: "README.md").path))
+
+    // Recreate a read-only .build artifact and verify cleanup removes it cleanly.
+    try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
+    try Data(repeating: 0x66, count: 1_024).write(to: artifact)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: artifact.path)
+
+    try await manager.cleanup(handle)
+    #expect(!FileManager.default.fileExists(atPath: handle.path))
+  }
+
   private func runGit(_ arguments: [String], at directory: URL) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")

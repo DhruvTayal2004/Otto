@@ -154,6 +154,7 @@ final class SideAgentDockController: NSObject {
   private var resignObserver: NSObjectProtocol?
   private var screenObserver: NSObjectProtocol?
   private var proactiveAmbientObserver: NSObjectProtocol?
+  private var liveSyncTask: Task<Void, Never>?
 
   private var workingProfileIDs: Set<UUID> = []
   private var unreadCounts: [UUID: Int] = [:]
@@ -181,17 +182,17 @@ final class SideAgentDockController: NSObject {
     profilesCancellable = services.agentProfiles.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        DispatchQueue.main.async { self?.syncLiveState() }
+        self?.scheduleLiveSync()
       }
     fleetCancellable = services.fleetStore.objectWillChange
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        DispatchQueue.main.async { self?.syncLiveState() }
+        self?.scheduleLiveSync()
       }
     storeCancellable = store.$snapshot
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
-        DispatchQueue.main.async { self?.syncLiveState() }
+        self?.scheduleLiveSync()
       }
     if activeObserver == nil {
       activeObserver = NotificationCenter.default.addObserver(
@@ -215,6 +216,18 @@ final class SideAgentDockController: NSObject {
     syncLiveState()
     ensurePanel()
     reposition()
+  }
+
+  /// Coalesces rapid fleet/profile/store bursts (such as space-switch transcript hydration)
+  /// into a single `botRoster()` + panel geometry pass.
+  private func scheduleLiveSync() {
+    guard liveSyncTask == nil else { return }
+    liveSyncTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(60))
+      guard let self, !Task.isCancelled else { return }
+      self.liveSyncTask = nil
+      self.syncLiveState()
+    }
   }
 
   private func syncLiveState() {

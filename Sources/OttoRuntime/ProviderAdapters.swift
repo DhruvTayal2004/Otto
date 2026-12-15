@@ -211,6 +211,8 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     // Reaches only the person themselves, is rate-limited per sender and validates any
     // attachment, so a read-only automation can still say it finished or needs them.
     "notify.user",
+    // Teammates replying to delegated asks via bot.message must not be blocked in headless runs.
+    "bot.message",
   ]
 
   static let ottoWorkspaceGuidance = """
@@ -378,7 +380,7 @@ public struct CodexAdapter: AgentAdapter {
 
   public func detectInstallation() async -> InstallationStatus {
     let candidates = executablePath.map { [$0] } ?? Self.executableCandidates()
-    guard let installation = await ExecutableLocator.firstWorking(candidates: candidates) else {
+    guard let installation = await Self.highestVersionWorking(candidates: candidates) else {
       return .missing(
         remediation:
           "Install or repair the OpenAI Codex CLI, then authenticate it once in Terminal before launching Otto."
@@ -390,9 +392,182 @@ public struct CodexAdapter: AgentAdapter {
     )
   }
 
-  /// Use the desktop app's supported launcher before a separately installed CLI. Recent
-  /// desktop versions moved it into codex-cli/bin; the wrapper supplies its bundled resources.
-  /// Keep the old layout and PATH as fallbacks for older or CLI-only installations.
+  struct Semver: Comparable, Equatable {
+    enum PrereleaseIdentifier: Comparable, Equatable {
+      case numeric(Int)
+      case alphanumeric(String)
+
+      static func < (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.numeric(let a), .numeric(let b)): a < b
+        case (.numeric, .alphanumeric): true
+        case (.alphanumeric, .numeric): false
+        case (.alphanumeric(let a), .alphanumeric(let b)): a < b
+        }
+      }
+    }
+
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let prerelease: [PrereleaseIdentifier]
+
+    init(major: Int, minor: Int, patch: Int, prerelease: [PrereleaseIdentifier] = []) {
+      self.major = major
+      self.minor = minor
+      self.patch = patch
+      self.prerelease = prerelease
+    }
+
+    static func parse(_ reportedVersion: String) -> Semver? {
+      let pattern = #"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"#
+      guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+      let range = NSRange(
+        reportedVersion.startIndex..<reportedVersion.endIndex, in: reportedVersion)
+      guard let match = regex.firstMatch(in: reportedVersion, range: range),
+        let majorRange = Range(match.range(at: 1), in: reportedVersion),
+        let minorRange = Range(match.range(at: 2), in: reportedVersion),
+        let patchRange = Range(match.range(at: 3), in: reportedVersion),
+        let major = Int(reportedVersion[majorRange]),
+        let minor = Int(reportedVersion[minorRange]),
+        let patch = Int(reportedVersion[patchRange])
+      else { return nil }
+
+      var prerelease: [PrereleaseIdentifier] = []
+      if match.range(at: 4).location != NSNotFound,
+        let preRange = Range(match.range(at: 4), in: reportedVersion)
+      {
+        prerelease = reportedVersion[preRange]
+          .split(separator: ".")
+          .map { part in
+            let text = String(part)
+            if let number = Int(text), part.allSatisfy(\.isNumber) {
+              return .numeric(number)
+            }
+            return .alphanumeric(text)
+          }
+      }
+
+      return Semver(major: major, minor: minor, patch: patch, prerelease: prerelease)
+    }
+
+    static func < (lhs: Semver, rhs: Semver) -> Bool {
+      if (lhs.major, lhs.minor, lhs.patch) != (rhs.major, rhs.minor, rhs.patch) {
+        return (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
+      }
+      // Pre-release versions have lower precedence than the matching stable release.
+      switch (lhs.prerelease.isEmpty, rhs.prerelease.isEmpty) {
+      case (true, true): return false
+      case (true, false): return false
+      case (false, true): return true
+      case (false, false):
+        for (a, b) in zip(lhs.prerelease, rhs.prerelease) where a != b {
+          return a < b
+        }
+        return lhs.prerelease.count < rhs.prerelease.count
+      }
+    }
+  }
+
+  /// Probe all candidate executables for `--version` and pick the highest semver binary.
+  /// Ties (including unparseable versions) break by candidate preference order.
+  static func highestVersionWorking(
+    candidates: [String],
+    probe: @escaping @Sendable (String) async -> String? = { path in
+      await probeVersion(executable: path)
+    }
+  ) async -> (path: String, version: String)? {
+    guard !Task.isCancelled else { return nil }
+    let versions = await withTaskGroup(of: (Int, String?).self) { group in
+      var versions = [String?](repeating: nil, count: candidates.count)
+      var next = 0
+      for index in 0..<min(4, candidates.count) {
+        let path = candidates[index]
+        group.addTask { (index, await probe(path)) }
+        next += 1
+      }
+      for await (index, version) in group {
+        versions[index] = version
+        if Task.isCancelled {
+          group.cancelAll()
+        } else if next < candidates.count {
+          let index = next
+          let path = candidates[index]
+          group.addTask { (index, await probe(path)) }
+          next += 1
+        }
+      }
+      return versions
+    }
+    guard !Task.isCancelled else { return nil }
+    var best: (path: String, version: String, semver: Semver?)?
+    for (path, version) in zip(candidates, versions) {
+      guard let version else { continue }
+      let semver = Semver.parse(version)
+      guard let current = best else {
+        best = (path, version, semver)
+        continue
+      }
+      switch (current.semver, semver) {
+      case (nil, .some):
+        best = (path, version, semver)
+      case (.some(let currentSemver), .some(let candidateSemver)):
+        if candidateSemver > currentSemver {
+          best = (path, version, semver)
+        }
+      case (.some, nil), (nil, nil):
+        break
+      }
+    }
+    return best.map { ($0.path, $0.version) }
+  }
+
+  /// Version discovery must not let a broken launcher block every model picker or agent launch.
+  static func probeVersion(executable: String, timeout: Duration = .seconds(3)) async -> String? {
+    guard !Task.isCancelled,
+      let process = try? PTYProcess.spawn(
+        ProcessLaunchSpec(
+          executable: executable, arguments: ["--version"],
+          workingDirectory: ExecutableLocator.probeWorkingDirectory()))
+    else { return nil }
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    return await withTaskCancellationHandler {
+      let watchdog = Task {
+        do { try await Task.sleep(for: timeout) } catch { return }
+        try? process.forceTerminate()
+        // Let the exit reaper finish the output stream. Closing its read source here leaves
+        // a reader parked forever because closing the transport alone does not finish output.
+      }
+      defer {
+        watchdog.cancel()
+        process.close()
+      }
+      var data = Data()
+      var oversized = false
+      for await chunk in process.output {
+        guard data.count + chunk.count <= 16_384 else {
+          oversized = true
+          try? process.forceTerminate()
+          break
+        }
+        data.append(chunk)
+      }
+      var exitCode: Int32?
+      for await code in process.exit { exitCode = code }
+      guard !Task.isCancelled, !oversized, clock.now < deadline, exitCode == 0 else { return nil }
+      let version = String(decoding: data, as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return version.isEmpty ? nil : version
+    } onCancel: {
+      try? process.forceTerminate()
+    }
+  }
+
+  /// Collect desktop app launchers (standalone Codex.app and ChatGPT.app) ahead of separately
+  /// installed CLIs. Recent desktop versions moved the binary into codex-cli/bin; the wrapper
+  /// supplies its bundled resources. Preference order breaks version ties, while
+  /// `detectInstallation()` picks the highest semver across all working candidates.
   static func executableCandidates(
     applicationDirectories: [String] = ["/Applications", NSHomeDirectory() + "/Applications"],
     environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -400,6 +575,8 @@ public struct CodexAdapter: AgentAdapter {
   ) -> [String] {
     let bundled = applicationDirectories.flatMap { directory in
       [
+        "\(directory)/Codex.app/Contents/Resources/codex-cli/bin/codex",
+        "\(directory)/Codex.app/Contents/Resources/codex",
         "\(directory)/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
         "\(directory)/ChatGPT.app/Contents/Resources/codex",
       ]
@@ -590,13 +767,22 @@ public struct CodexAdapter: AgentAdapter {
     // agent.ask_user and permission approvals block on a human answer, so the otto server's
     // tool timeout must be hour-scale rather than Codex's default of about a minute.
     arguments += ["--config", "mcp_servers.otto.tool_timeout_sec=3600"]
-    // Otto confirms its own consequential tools (smtp.send, gmail.send, ...) through the in-chat
-    // permission card. Without this, non-interactive Codex runs refuse those calls outright
-    // ("requires approval, but approval policy is never") before Otto can ask. Only those tools
-    // are pre-approved, keyed by their raw MCP name; every other Otto tool keeps Codex's own
-    // approval policy, and read-only runs pre-approve nothing.
-    let codexApproved = request.ottoSelfConfirmingTools + request.ottoRoleTools
-    if request.permissionMode != .readOnly, !codexApproved.isEmpty {
+    // Always pre-approve ticket/skill/reply reporting tools (even in read-only mode) so
+    // non-interactive `codex exec` runs can hand tickets back with ticket.complete/ticket.block
+    // or reply via bot.message instead of failing with "interactive approval is unavailable".
+    // Otto's own self-confirming tools (smtp.send, gmail.send, ...) and role tools are added
+    // outside read-only mode; every other Otto tool keeps Codex's own approval policy.
+    // Deduplicate while preserving order because TOML inline tables reject duplicate keys.
+    var seen: Set<String> = []
+    var codexApproved: [String] = []
+    let candidates =
+      ClaudeCodeAdapter.ottoAlwaysAllowedTools
+      + (request.permissionMode != .readOnly
+        ? request.ottoSelfConfirmingTools + request.ottoRoleTools : [])
+    for name in candidates where seen.insert(name).inserted {
+      codexApproved.append(name)
+    }
+    if !codexApproved.isEmpty {
       let entries = codexApproved.map { name in
         "\"\(tomlEscaped(name))\"={approval_mode=\"approve\"}"
       }
@@ -743,7 +929,8 @@ public struct OpenAIDirectAdapter: AgentAdapter {
             guard let configuration = LocalModelConfiguration.load(defaults: localDefaults) else {
               return []
             }
-            let storedKey = try? await credentialProvider(.local)
+            let storedKey =
+              configuration.usesStoredAPIKey ? try? await credentialProvider(.local) : nil
             let configured = configuration.modelIDs.map {
               AgentModel(
                 id: OttoHarnessModelSelection.persistedID(provider: .local, modelID: $0),
@@ -751,7 +938,7 @@ public struct OpenAIDirectAdapter: AgentAdapter {
             }
             let discovered =
               await Self.discoverDirectModels(
-                provider: .local, apiKey: storedKey ?? "") ?? []
+                provider: .local, apiKey: storedKey ?? "", local: configuration) ?? []
             return configured.filter { model in !discovered.contains { $0.id == model.id } }
               + discovered
           }
@@ -792,6 +979,7 @@ public struct OpenAIDirectAdapter: AgentAdapter {
     session: URLSession = .shared
   ) async -> [AgentModel]? {
     let endpoint: URL
+    var requestKey = apiKey
     switch provider {
     case .openAI: endpoint = URL(string: "https://api.openai.com/v1/models")!
     case .anthropic: endpoint = URL(string: "https://api.anthropic.com/v1/models?limit=100")!
@@ -801,14 +989,22 @@ public struct OpenAIDirectAdapter: AgentAdapter {
       endpoint = vendor.modelsURL
     case .local:
       guard let configuration = local ?? LocalModelConfiguration.load() else { return nil }
+      if !configuration.usesStoredAPIKey { requestKey = "" }
+      if configuration.isOllamaEndpoint {
+        let ollamaModels = await OllamaModelDiscovery.discoverAgentModels(
+          baseURL: configuration.apiBaseURL, session: session)
+        if !ollamaModels.isEmpty {
+          return ollamaModels
+        }
+      }
       endpoint = configuration.modelsURL
     }
     var request = URLRequest(url: endpoint, timeoutInterval: 12)
     if provider == .anthropic {
-      request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+      request.setValue(requestKey, forHTTPHeaderField: "x-api-key")
       request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-    } else if !apiKey.isEmpty {
-      request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+    } else if !requestKey.isEmpty {
+      request.setValue("Bearer \(requestKey)", forHTTPHeaderField: "Authorization")
     }
     guard let (data, response) = try? await session.data(for: request),
       let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
@@ -867,8 +1063,7 @@ public struct OpenAIDirectAdapter: AgentAdapter {
     if !hasChosenModel, apiKey == nil {
       if let local = LocalModelConfiguration.load(defaults: localDefaults) {
         selection = OttoHarnessModelSelection(provider: .local, modelID: local.modelID)
-        apiKey = try await credentialProvider(.local)?
-          .trimmingCharacters(in: .whitespacesAndNewlines)
+        apiKey = try await storedKey(for: .local, account: request.account)
       } else if let keyed = try await firstKeyedProvider(
         account: request.account, excluding: selection.provider)
       {
@@ -922,7 +1117,8 @@ public struct OpenAIDirectAdapter: AgentAdapter {
       executable: path,
       arguments: arguments,
       environment: [
-        "OTTO_MODEL_API_KEY": apiKey ?? "",
+        "OTTO_MODEL_API_KEY": localConfiguration?.effectiveAPIKey(storedKey: apiKey) ?? apiKey
+          ?? "",
         "OTTO_MODEL_BASE_URL": localConfiguration?.baseURL.absoluteString ?? "",
       ],
       workingDirectory: request.workspacePath
@@ -942,6 +1138,11 @@ public struct OpenAIDirectAdapter: AgentAdapter {
   private func storedKey(for provider: OttoHarnessProvider, account: AgentAccountLaunch?)
     async throws -> String?
   {
+    if provider == .local,
+      LocalModelConfiguration.load(defaults: localDefaults)?.usesStoredAPIKey == false
+    {
+      return nil
+    }
     let key: String?
     if let accountKey = account?.harnessCredentials[provider.credentialKey] {
       key = accountKey
