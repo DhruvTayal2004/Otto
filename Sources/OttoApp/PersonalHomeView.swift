@@ -122,21 +122,21 @@ struct PersonalHomeView: View {
   /// Light themes without artwork (Daylight) keep their own light cards. Light themes with
   /// artwork still borrow a dark plate so white card text stays legible over bright photos.
   private var cardsFollowTheme: Bool {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID).isPlainLight
+    store.displayedTheme.isPlainLight
   }
   private var cardPalette: OttoPalette {
     if cardsFollowTheme { return palette }
-    let theme = OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
+    let theme = store.displayedTheme
     return theme.isLightAppearance ? OttoPalette(theme: OttoThemeCatalog.aurora) : palette
   }
   private var cardColorScheme: ColorScheme { cardsFollowTheme ? .light : .dark }
   /// Bright photos get denser smoke behind white card text; dark ones stay airy.
   private var cardSmoke: Double {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID).isLightAppearance ? 0.46 : 0.26
+    store.displayedTheme.isLightAppearance ? 0.46 : 0.26
   }
 
   private var backdrop: Color {
-    let theme = OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
+    let theme = store.displayedTheme
     let artwork =
       theme.backgroundAsset != nil && palette.surfaceMaterial != .windowGlass
       && palette.surfaceMaterial != .matte
@@ -146,7 +146,7 @@ struct PersonalHomeView: View {
   /// One theme for the whole app: Home always shows the active canvas's theme, so other pages
   /// look the same as Home. `applyProfileTheme` moves the canvas to the profile's choice.
   private var homeTheme: OttoThemeDefinition {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
+    store.displayedTheme
   }
   private var desiredThemeID: String? {
     services.currentProfile?.themeID
@@ -154,7 +154,7 @@ struct PersonalHomeView: View {
   }
   private func applyProfileTheme() {
     guard let desired = desiredThemeID,
-      OttoThemeCatalog.canonicalID(desired) ?? desired != store.activeCanvas.themeID
+      OttoThemeCatalog.canonicalID(desired) ?? desired != store.activeThemeID
     else { return }
     store.dispatch(.setTheme(desired))
   }

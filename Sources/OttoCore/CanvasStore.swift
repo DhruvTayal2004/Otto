@@ -9,6 +9,11 @@ public final class CanvasStore: ObservableObject {
   @Published public private(set) var lastReceipt = "Workspace ready"
   @Published public private(set) var persistenceError: String?
 
+  /// Transient theme hovered in the theme picker. Never saved: views draw `displayedThemeID`
+  /// (this override while set, otherwise the active canvas theme), and clearing it restores the
+  /// canvas theme.
+  @Published public private(set) var previewThemeID: String?
+
   /// Told about an agent an automation creates, in the same main-actor turn as the creation, so
   /// the owner can mark it as background work before any view draws it. The string is the
   /// creating actor's ID.
@@ -50,6 +55,38 @@ public final class CanvasStore: ObservableObject {
 
   public var workspaceSurface: WorkspaceSurface { snapshot.workspaceSurface }
 
+  /// The installed theme saved on the active canvas, with legacy IDs resolved.
+  public var activeThemeID: String {
+    OttoThemeCatalog.theme(id: activeCanvas.themeID).id
+  }
+
+  /// The theme views should draw right now: the hovered preview, or the active theme.
+  public var displayedThemeID: String { previewThemeID ?? activeThemeID }
+
+  public var displayedTheme: OttoThemeDefinition {
+    OttoThemeCatalog.theme(id: displayedThemeID)
+  }
+
+  public var isPreviewingTheme: Bool { previewThemeID != nil }
+
+  /// Shows `id` across the app without changing or saving the active theme. Passing nil, an
+  /// unknown ID, or the active theme clears the override.
+  public func previewTheme(_ id: String?) {
+    guard let id, let canonical = OttoThemeCatalog.canonicalID(id),
+      canonical != activeThemeID
+    else {
+      clearThemePreview()
+      return
+    }
+    guard previewThemeID != canonical else { return }
+    previewThemeID = canonical
+  }
+
+  public func clearThemePreview() {
+    guard previewThemeID != nil else { return }
+    previewThemeID = nil
+  }
+
   @discardableResult
   public func setWorkspaceSurface(_ surface: WorkspaceSurface) -> CommandReceipt {
     guard snapshot.workspaceSurface != surface else {
@@ -73,6 +110,7 @@ public final class CanvasStore: ObservableObject {
     do {
       if let restored = try await persistence.loadForRestoration(), !restored.canvases.isEmpty {
         snapshot = restored
+        clearThemePreview()
         lastReceipt =
           "Restored \(restored.canvases.count) canvas\(restored.canvases.count == 1 ? "" : "es")"
       } else {
@@ -97,6 +135,7 @@ public final class CanvasStore: ObservableObject {
   ) -> CommandReceipt {
     switch command {
     case .createCanvas(let name):
+      clearThemePreview()
       let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
       let canvas = OttoCanvas(
         name: normalized.isEmpty
@@ -111,6 +150,7 @@ public final class CanvasStore: ObservableObject {
       guard let canvas = snapshot.canvases.first(where: { $0.id == id }) else {
         return CommandReceipt(message: "Canvas \(id.uuidString.prefix(8)) was not found")
       }
+      clearThemePreview()
       snapshot.activeCanvasID = id
       let receipt = CommandReceipt(message: "Switched to \(canvas.name)")
       lastReceipt = receipt.message
@@ -490,6 +530,7 @@ public final class CanvasStore: ObservableObject {
       )
 
     case .setTheme(let themeID):
+      clearThemePreview()
       let canonical = OttoThemeCatalog.canonicalID(themeID) ?? themeID
       canvas.themeID = canonical
       preferences.set(canonical, forKey: OttoPreferenceKey.latestSelectedTheme)

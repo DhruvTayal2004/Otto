@@ -217,35 +217,27 @@ struct OttoApp: App {
     }
 
     Settings {
-      // Keep a stable, sufficiently wide Settings window across every page.
-      // Accounts requests a 760pt content width; a smaller container causes
-      // macOS to expand/shift the window left when that page is selected.
-      // The persistent sidebar also avoids the toolbar's clipped overflow tabs.
-      HStack(spacing: 0) {
-        List(OttoSettingsPage.allCases, selection: selectedSettingsPage) { page in
-          Label(page.title, systemImage: page.systemImage)
-            .tag(page)
+      SettingsThemeSurface(store: store) {
+        // Keep a stable, sufficiently wide Settings window across every page.
+        // Accounts requests a 760pt content width; a smaller container causes
+        // macOS to expand/shift the window left when that page is selected.
+        // The persistent sidebar also avoids the toolbar's clipped overflow tabs.
+        HStack(spacing: 0) {
+          List(OttoSettingsPage.allCases, selection: selectedSettingsPage) { page in
+            Label(page.title, systemImage: page.systemImage)
+              .tag(page)
+          }
+          .listStyle(.sidebar)
+          .frame(width: 220)
+
+          Divider()
+
+          settingsDetail
+            .frame(width: 895, height: 790, alignment: .top)
         }
-        .listStyle(.sidebar)
-        .frame(width: 220)
-
-        Divider()
-
-        settingsDetail
-          .frame(width: 895, height: 790, alignment: .top)
+        .frame(width: 1116, height: 790)
       }
-      .frame(width: 1116, height: 790)
-      // A light theme without artwork (Daylight) carries its own palette into Settings, which is
-      // its own window. Every other theme keeps the macOS appearance and default palette.
-      .preferredColorScheme(settingsTheme.isPlainLight ? .light : nil)
-      .environment(
-        \.ottoPalette,
-        settingsTheme.isPlainLight ? OttoPalette(theme: settingsTheme) : OttoPalette.fieldNotes)
     }
-  }
-
-  private var settingsTheme: OttoThemeDefinition {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
   }
 
   private var selectedSettingsPage: Binding<OttoSettingsPage> {
@@ -344,6 +336,27 @@ struct OttoApp: App {
     }
   }
 
+}
+
+/// Settings is its own window, so it follows the theme on its own. Observing the store keeps its
+/// palette and appearance in step with theme previews and switches.
+private struct SettingsThemeSurface<Content: View>: View {
+  @ObservedObject var store: CanvasStore
+  @ViewBuilder let content: () -> Content
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    let theme = store.displayedTheme
+    content()
+      // A light theme without artwork (Daylight) carries its own palette into Settings, which is
+      // its own window. Every other theme keeps the macOS appearance and default palette.
+      .preferredColorScheme(theme.isPlainLight ? .light : nil)
+      .environment(
+        \.ottoPalette,
+        theme.isPlainLight ? OttoPalette(theme: theme) : OttoPalette.fieldNotes
+      )
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: store.displayedThemeID)
+  }
 }
 
 enum OttoSettingsPage: String, CaseIterable, Identifiable {

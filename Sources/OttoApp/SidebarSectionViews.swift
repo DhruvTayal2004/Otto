@@ -20,6 +20,7 @@ struct WorkspaceIconRail: View {
   let selectHome: () -> Void
   let select: (ChatSurfaceDestination) -> Void
   let currentThemeID: String?
+  let previewTheme: (String?) -> Void
   let selectTheme: (String) -> Void
   let openSettings: () -> Void
   let sendFeedback: () -> Void
@@ -109,31 +110,20 @@ struct WorkspaceIconRail: View {
 
       Divider().overlay(palette.paper.opacity(0.08)).padding(.horizontal, 10).padding(.vertical, 3)
 
-      Menu {
-        let resolvedThemeID = OttoThemeCatalog.theme(id: currentThemeID).id
-        ForEach(OttoThemeCatalog.all, id: \.id) { theme in
-          Button {
-            selectTheme(theme.id)
-          } label: {
-            if resolvedThemeID == theme.id {
-              Label(theme.displayName, systemImage: "checkmark")
-            } else {
-              Text(theme.displayName)
-            }
-          }
-        }
-      } label: {
+      OttoThemePicker(
+        currentThemeID: currentThemeID,
+        arrowEdge: .trailing,
+        accessibilityLabel: "Change theme",
+        help: "Change theme",
+        preview: previewTheme,
+        select: selectTheme
+      ) {
         Image(systemName: "paintpalette")
           .font(.system(size: 13, weight: .regular))
           .foregroundStyle(palette.muted)
           .frame(width: 32, height: 32)
           .contentShape(RoundedRectangle(cornerRadius: 8))
       }
-      .menuStyle(.borderlessButton)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Change theme")
-      .accessibilityLabel("Change theme")
 
       railButton(
         symbol: "bubble.left.and.exclamationmark.bubble.right",

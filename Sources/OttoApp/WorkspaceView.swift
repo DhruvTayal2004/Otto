@@ -50,12 +50,12 @@ struct WorkspaceView: View {
   @State private var windowIsVisible = true
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-  private var activeTheme: OttoThemeDefinition {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
+  private var displayedTheme: OttoThemeDefinition {
+    store.displayedTheme
   }
 
   private var palette: OttoPalette {
-    OttoPalette(theme: activeTheme, matteOpacity: matteOpacity > 0 ? matteOpacity : nil)
+    OttoPalette(theme: displayedTheme, matteOpacity: matteOpacity > 0 ? matteOpacity : nil)
   }
 
   var body: some View {
@@ -63,20 +63,20 @@ struct WorkspaceView: View {
       // Window-glass themes need the base gone so the desktop shows through; the frost in
       // ThemeBackgroundView carries legibility. Reduced transparency drops the backdrop
       // entirely, so the solid base must come back with it.
-      if activeTheme.resolvedSurfaceMaterial != .windowGlass || reduceTransparency {
+      if displayedTheme.resolvedSurfaceMaterial != .windowGlass || reduceTransparency {
         palette.ink.ignoresSafeArea()
       }
       // The backdrop is pinned to the window's frame so artwork can never size this root
       // ZStack; inside it, photos are aspect-filled and cropped like a wallpaper.
       GeometryReader { geometry in
         ThemeBackgroundView(
-          theme: activeTheme,
+          theme: displayedTheme,
           isActive: scenePhase == .active && windowIsVisible,
           scrimScale: 0.25
         )
         .frame(width: geometry.size.width, height: geometry.size.height)
         .clipped()
-        .id(activeTheme.id)
+        .id(displayedTheme.id)
       }
       .ignoresSafeArea()
       .allowsHitTesting(false)
@@ -120,7 +120,7 @@ struct WorkspaceView: View {
     }
     .preferredColorScheme(
       // Black text on bright photos, white on dark ones, on every screen including Home.
-      activeTheme.isLightAppearance ? .light : .dark
+      displayedTheme.isLightAppearance ? .light : .dark
     )
     .alert("Persistence notice", isPresented: errorBinding) {
       Button("Dismiss", role: .cancel) { store.dismissPersistenceError() }
@@ -224,7 +224,7 @@ struct WorkspaceView: View {
     #endif
     .environment(\.ottoPalette, palette)
     .dynamicTypeSize(dynamicTypeSize)
-    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: store.activeCanvas.themeID)
+    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: store.displayedThemeID)
   }
 
   /// Lands a new user on Home with their starter agent ready and its first task in the box,
@@ -272,7 +272,8 @@ struct WorkspaceView: View {
           store.setWorkspaceSurface(.chat)
           withAnimation(motion.enter(.moderate)) { showingPersonalHome = false }
         },
-        currentThemeID: store.activeCanvas.themeID,
+        currentThemeID: store.activeThemeID,
+        previewTheme: { store.previewTheme($0) },
         selectTheme: { themeID in
           store.dispatch(.setTheme(themeID))
           if let registry = services.profiles, var current = services.currentProfile {
@@ -596,7 +597,7 @@ struct WorkspaceView: View {
   /// The Home/Chat switch uses the active theme's own colours on a light theme without artwork
   /// (Daylight), and the same dark Aurora plate on every other screen and theme.
   private var surfacePickerPalette: OttoPalette {
-    OttoPalette(theme: activeTheme.isPlainLight ? activeTheme : OttoThemeCatalog.aurora)
+    OttoPalette(theme: displayedTheme.isPlainLight ? displayedTheme : OttoThemeCatalog.aurora)
   }
 
   private var workspaceSurfacePicker: some View {
@@ -635,7 +636,7 @@ struct WorkspaceView: View {
     .padding(2)
     .frame(height: 26)
     .background(
-      activeTheme.isPlainLight
+      displayedTheme.isPlainLight
         ? surfacePickerPalette.raised.opacity(0.9) : Color.black.opacity(0.55),
       in: RoundedRectangle(cornerRadius: 7, style: .continuous)
     )

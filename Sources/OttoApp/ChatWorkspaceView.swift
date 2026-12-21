@@ -378,7 +378,7 @@ struct ChatWorkspaceView: View {
   }
 
   private var hasThemeArtwork: Bool {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID).backgroundAsset != nil
+    store.displayedTheme.backgroundAsset != nil
       && palette.surfaceMaterial != .windowGlass && palette.surfaceMaterial != .matte
   }
 
@@ -453,7 +453,8 @@ struct ChatWorkspaceView: View {
               showingSidebar = (target == .conversation)
             }
           },
-          currentThemeID: store.activeCanvas.themeID,
+          currentThemeID: store.activeThemeID,
+          previewTheme: { store.previewTheme($0) },
           selectTheme: { themeID in
             store.dispatch(.setTheme(themeID))
             if let registry = services.profiles, var current = services.currentProfile {
@@ -1654,7 +1655,7 @@ struct ChatWorkspaceView: View {
 
   /// Dashboards and Home cards keep their smoked-glass look: light themes borrow a dark palette.
   private var cardPalette: OttoPalette {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID).isLightAppearance
+    store.displayedTheme.isLightAppearance
       ? OttoPalette(theme: OttoThemeCatalog.aurora) : palette
   }
 
@@ -3089,30 +3090,23 @@ struct ChatWorkspaceView: View {
   }
 
   private var chatThemeMenu: some View {
-    Menu {
-      ForEach(OttoThemeCatalog.all, id: \.id) { theme in
-        Button {
-          store.dispatch(.setTheme(theme.id))
-        } label: {
-          if store.activeCanvas.themeID == theme.id {
-            Label(theme.displayName, systemImage: "checkmark")
-          } else {
-            Text(theme.displayName)
-          }
-        }
+    OttoThemePicker(
+      currentThemeID: store.activeThemeID,
+      arrowEdge: .trailing,
+      accessibilityLabel: "Choose theme",
+      help: "Choose theme",
+      preview: { store.previewTheme($0) },
+      select: { themeID in
+        store.dispatch(.setTheme(themeID))
       }
-    } label: {
+    ) {
       Image(systemName: "paintpalette")
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(palette.muted)
         .frame(width: 22, height: 22)
         .contentShape(Rectangle())
     }
-    .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
     .frame(width: 22)
-    .help("Choose theme")
-    .accessibilityLabel("Choose theme")
   }
 
   private var showsBotRoutines: Bool {

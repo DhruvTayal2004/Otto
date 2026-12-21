@@ -479,7 +479,7 @@ struct OttoHeaderControls: View {
   let openActivity: () -> Void
 
   private var currentTheme: OttoThemeDefinition {
-    OttoThemeCatalog.theme(id: store.activeCanvas.themeID)
+    OttoThemeCatalog.theme(id: store.activeThemeID)
   }
 
   var body: some View {
@@ -487,30 +487,22 @@ struct OttoHeaderControls: View {
       if let registry = services.profiles {
         ProfileSwitcherMenu(services: services, registry: registry, compact: true)
       }
-      Menu {
-        ForEach(OttoThemeCatalog.all, id: \.id) { theme in
-          Button {
-            store.dispatch(.setTheme(theme.id))
-            if let registry = services.profiles, var current = services.currentProfile {
-              current.themeID = theme.id
-              try? registry.update(current)
-            }
-          } label: {
-            if currentTheme.id == theme.id {
-              Label(theme.displayName, systemImage: "checkmark")
-            } else {
-              Text(theme.displayName)
-            }
+      OttoThemePicker(
+        currentThemeID: currentTheme.id,
+        arrowEdge: .bottom,
+        accessibilityLabel: "Choose background",
+        help: "Background: \(currentTheme.displayName)",
+        preview: { store.previewTheme($0) },
+        select: { themeID in
+          store.dispatch(.setTheme(themeID))
+          if let registry = services.profiles, var current = services.currentProfile {
+            current.themeID = themeID
+            try? registry.update(current)
           }
         }
-      } label: {
+      ) {
         Image(systemName: "paintpalette")
       }
-      .menuStyle(.borderlessButton)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .accessibilityLabel("Choose background")
-      .help("Background: \(currentTheme.displayName)")
       Button(action: openActivity) {
         Image(systemName: "tray")
           .overlay(alignment: .topTrailing) {
