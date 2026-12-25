@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import OttoApplicationTools
 import OttoModels
 import OttoRuntime
@@ -12,6 +13,15 @@ struct ProviderUsageWindow: Identifiable, Equatable, Sendable {
   /// 0.0 (exhausted) ... 1.0 (full quota remaining).
   let remainingFraction: Double
   let resetsAt: Date?
+  /// False when the provider has reported no quota reading. Such a window is drawn as an empty
+  /// track and labelled as not reported, never as a full ring (issue #223).
+  var reported: Bool = true
+
+  /// A provider that is connected but has no quota reading (no usage API, or not fetched yet).
+  static func unreported(id: String, label: String) -> ProviderUsageWindow {
+    ProviderUsageWindow(
+      id: id, label: label, remainingFraction: 0, resetsAt: nil, reported: false)
+  }
 
   var remainingPercent: Int {
     max(0, min(100, Int((remainingFraction * 100).rounded())))
@@ -61,13 +71,18 @@ final class ProviderLiveUsageStore: ObservableObject {
   private var lastFetchAt: Date = .distantPast
   private var fetchTask: Task<Void, Never>?
 
-  func refreshIfStale(providers: [AgentProvider], force: Bool = false) {
+  /// `homes` holds the default Otto account's relocated provider homes (`CLAUDE_CONFIG_DIR`,
+  /// `CODEX_HOME`). Otto runs the CLIs there, so their live login is there too, not in the
+  /// Mac's default `~/.claude` / `~/.codex` (issue #223).
+  func refreshIfStale(
+    providers: [AgentProvider], homes: [AgentProvider: URL] = [:], force: Bool = false
+  ) {
     if !force, Date().timeIntervalSince(lastFetchAt) < 90 { return }
     guard fetchTask == nil else { return }
     lastFetchAt = Date()
     let targets = providers
     fetchTask = Task {
-      let fetched = await Self.fetchAll(providers: targets)
+      let fetched = await Self.fetchAll(providers: targets, homes: homes)
       for (provider, windows) in fetched where !windows.isEmpty {
         self.readings[provider] = windows
       }
@@ -75,16 +90,18 @@ final class ProviderLiveUsageStore: ObservableObject {
     }
   }
 
-  private nonisolated static func fetchAll(providers: [AgentProvider]) async
+  private nonisolated static func fetchAll(
+    providers: [AgentProvider], homes: [AgentProvider: URL]
+  ) async
     -> [AgentProvider: [ProviderUsageWindow]]
   {
     await withTaskGroup(of: (AgentProvider, [ProviderUsageWindow]).self) { group in
       for provider in providers {
         switch provider {
         case .claudeCode:
-          group.addTask { (.claudeCode, await fetchClaudeUsage()) }
+          group.addTask { (.claudeCode, await fetchClaudeUsage(home: homes[.claudeCode])) }
         case .codex:
-          group.addTask { (.codex, await fetchCodexUsage()) }
+          group.addTask { (.codex, await fetchCodexUsage(home: homes[.codex])) }
         case .antigravity:
           group.addTask { (.antigravity, await fetchAntigravityUsage()) }
         default:
@@ -101,8 +118,8 @@ final class ProviderLiveUsageStore: ObservableObject {
 
   // MARK: Claude OAuth Usage
 
-  private nonisolated static func fetchClaudeUsage() async -> [ProviderUsageWindow] {
-    for token in readClaudeAccessTokens() {
+  private nonisolated static func fetchClaudeUsage(home: URL?) async -> [ProviderUsageWindow] {
+    for token in readClaudeAccessTokens(home: home) {
       if let windows = await fetchClaudeUsage(token: token), !windows.isEmpty {
         return windows
       }
@@ -156,14 +173,38 @@ final class ProviderLiveUsageStore: ObservableObject {
       id: id, label: label, remainingFraction: remaining, resetsAt: resetsAt)
   }
 
-  private nonisolated static func readClaudeAccessTokens() -> [String] {
+  /// Claude Code keeps the login for a relocated `CLAUDE_CONFIG_DIR` in its own keychain item,
+  /// named after the first eight hex digits of the directory path's SHA-256.
+  nonisolated static func claudeKeychainService(configDirectory path: String) -> String {
+    let digest = SHA256.hash(data: Data(path.utf8))
+    let hex = digest.map { String(format: "%02x", $0) }.joined()
+    return "Claude Code-credentials-" + hex.prefix(8)
+  }
+
+  private nonisolated static func readClaudeAccessTokens(home: URL?) -> [String] {
     var tokens: [String] = []
+    // 0. The default Otto account's own login, which is what Otto's Claude sessions use.
+    if let home {
+      let service = claudeKeychainService(configDirectory: home.path)
+      if let output = runQuickCommand(
+        "/usr/bin/security", ["find-generic-password", "-s", service, "-w"]),
+        let data = output.data(using: .utf8),
+        let token = extractClaudeToken(from: data)
+      {
+        tokens.append(token)
+      }
+      if let data = try? Data(contentsOf: home.appendingPathComponent(".credentials.json")),
+        let token = extractClaudeToken(from: data), !tokens.contains(token)
+      {
+        tokens.append(token)
+      }
+    }
     // 1. Prefer macOS Keychain ("Claude Code-credentials") — freshest token managed by Claude Code.
     if let output = runQuickCommand(
       "/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
     ),
       let data = output.data(using: .utf8),
-      let token = extractClaudeToken(from: data)
+      let token = extractClaudeToken(from: data), !tokens.contains(token)
     {
       tokens.append(token)
     }
@@ -196,10 +237,13 @@ final class ProviderLiveUsageStore: ObservableObject {
 
   // MARK: ChatGPT / Codex Usage
 
-  private nonisolated static func fetchCodexUsage() async -> [ProviderUsageWindow] {
-    let authURL = FileManager.default.homeDirectoryForCurrentUser
+  private nonisolated static func fetchCodexUsage(home: URL?) async -> [ProviderUsageWindow] {
+    let defaultAuth = FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent(".codex/auth.json")
-    guard let authData = try? Data(contentsOf: authURL),
+    let accountAuth = home?.appendingPathComponent("auth.json")
+    guard
+      let authData = accountAuth.flatMap({ try? Data(contentsOf: $0) })
+        ?? (try? Data(contentsOf: defaultAuth)),
       let authJSON = try? JSONSerialization.jsonObject(with: authData) as? [String: Any],
       let tokens = authJSON["tokens"] as? [String: Any],
       let accessToken = tokens["access_token"] as? String, !accessToken.isEmpty
@@ -409,7 +453,7 @@ struct ProviderUsageRingsStrip: View {
     hoverTask?.cancel()
     if hovering {
       hoveredProvider = provider
-      liveUsage.refreshIfStale(providers: usageSummaries.map(\.provider))
+      liveUsage.refreshIfStale(providers: usageSummaries.map(\.provider), homes: accountHomes)
       hoverTask = Task {
         try? await Task.sleep(for: .milliseconds(160))
         guard !Task.isCancelled else { return }
@@ -425,6 +469,18 @@ struct ProviderUsageRingsStrip: View {
         }
       }
     }
+  }
+
+  /// The default account's provider homes that exist on disk; empty when Otto uses the Mac's own
+  /// logins.
+  private var accountHomes: [AgentProvider: URL] {
+    guard let accountID = services.providerAccounts.defaultAccountID else { return [:] }
+    var homes: [AgentProvider: URL] = [:]
+    for provider in [AgentProvider.claudeCode, .codex] {
+      let home = services.providerAccounts.providerHome(accountID: accountID, provider: provider)
+      if FileManager.default.fileExists(atPath: home.path) { homes[provider] = home }
+    }
+    return homes
   }
 
   private var usageSummaries: [ProviderUsageSummary] {
@@ -480,12 +536,7 @@ struct ProviderUsageRingsStrip: View {
       provider: provider,
       accountLabel: accountName,
       windows: [
-        ProviderUsageWindow(
-          id: "\(provider.rawValue)-weekly",
-          label: "Weekly",
-          remainingFraction: 1.0,
-          resetsAt: nil
-        )
+        .unreported(id: "\(provider.rawValue)-weekly", label: "Weekly")
       ]
     )
   }
@@ -502,7 +553,8 @@ struct ProviderUsageRingsStrip: View {
         .filter { $0.installed && $0.provider != .shell }
         .map(\.provider)
     }
-    liveUsage.refreshIfStale(providers: usageSummaries.map(\.provider), force: forceUsage)
+    liveUsage.refreshIfStale(
+      providers: usageSummaries.map(\.provider), homes: accountHomes, force: forceUsage)
   }
 }
 
@@ -522,7 +574,11 @@ struct ProviderUsageRingButton: View {
           .fill(Color.white.opacity(isHovered || isPresented ? 0.12 : 0.06))
           .frame(width: 32, height: 32)
 
-        if let outer {
+        if let outer, !outer.reported {
+          Circle()
+            .stroke(Color.white.opacity(0.14), lineWidth: 2.4)
+            .frame(width: 31, height: 31)
+        } else if let outer {
           ringArc(
             fraction: outer.remainingFraction, color: outer.ringColor, diameter: 31, width: 2.4)
         }
@@ -596,29 +652,37 @@ struct ProviderUsagePopoverView: View {
               .foregroundStyle(Color.white.opacity(0.55))
               .frame(width: 48, alignment: .leading)
 
-            GeometryReader { geo in
-              ZStack(alignment: .leading) {
-                Capsule()
-                  .fill(Color.white.opacity(0.14))
-                Capsule()
-                  .fill(
-                    window.remainingFraction <= 0.15 ? window.ringColor : Color.white.opacity(0.92)
-                  )
-                  .frame(width: max(4, geo.size.width * max(0, min(1, window.remainingFraction))))
-              }
-            }
-            .frame(width: 112, height: 5)
-
-            Text("\(window.remainingPercent)% left")
-              .font(.ottoDisplay(12.5).weight(.semibold))
-              .foregroundStyle(.white)
-              .fixedSize()
-
-            if let countdown = window.formattedCountdown(now: now) {
-              Text(countdown)
-                .font(.ottoDisplay(12))
-                .foregroundStyle(Color.white.opacity(0.48))
+            if !window.reported {
+              Text("Usage not reported")
+                .font(.ottoDisplay(12.5))
+                .foregroundStyle(Color.white.opacity(0.55))
                 .fixedSize()
+            } else {
+              GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                  Capsule()
+                    .fill(Color.white.opacity(0.14))
+                  Capsule()
+                    .fill(
+                      window.remainingFraction <= 0.15
+                        ? window.ringColor : Color.white.opacity(0.92)
+                    )
+                    .frame(width: max(4, geo.size.width * max(0, min(1, window.remainingFraction))))
+                }
+              }
+              .frame(width: 112, height: 5)
+
+              Text("\(window.remainingPercent)% left")
+                .font(.ottoDisplay(12.5).weight(.semibold))
+                .foregroundStyle(.white)
+                .fixedSize()
+
+              if let countdown = window.formattedCountdown(now: now) {
+                Text(countdown)
+                  .font(.ottoDisplay(12))
+                  .foregroundStyle(Color.white.opacity(0.48))
+                  .fixedSize()
+              }
             }
           }
         }

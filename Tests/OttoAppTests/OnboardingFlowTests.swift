@@ -79,6 +79,26 @@ struct OnboardingFlowTests {
     #expect(expired.formattedCountdown(now: now) == "now")
   }
 
+  @Test func usageWindowWithoutAReadingIsNotShownAsFull() {
+    // Issue #223: a provider with no quota reading used to be drawn as a full green ring.
+    let unknown = ProviderUsageWindow.unreported(id: "pi-weekly", label: "Weekly")
+    #expect(!unknown.reported)
+    #expect(unknown.remainingFraction == 0)
+    #expect(unknown.formattedCountdown() == nil)
+    let measured = ProviderUsageWindow(
+      id: "claude-weekly", label: "Weekly", remainingFraction: 0.4, resetsAt: nil)
+    #expect(measured.reported)
+  }
+
+  @Test func usageRingsReadTheAccountsOwnClaudeLogin() {
+    // Issue #223: Otto runs Claude with a relocated CLAUDE_CONFIG_DIR, whose login Claude Code
+    // keeps in a keychain item named after the directory; the rings read only the default item.
+    #expect(
+      ProviderLiveUsageStore.claudeKeychainService(
+        configDirectory: "/Users/example/Library/Application Support/Otto/Accounts/abc/claude-code")
+        == "Claude Code-credentials-7cc6b0aa")
+  }
+
   @Test func desktopControlSetupModelRefreshesCleanly() async {
     let model = DesktopControlSetupModel()
     await model.refresh()

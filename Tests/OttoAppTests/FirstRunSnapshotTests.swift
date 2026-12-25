@@ -169,6 +169,45 @@ struct FirstRunSnapshotTests {
     }
   }
 
+  /// Issue #223: a provider with a reading next to one without. Set OTTO_FIRST_RUN_SNAPSHOT_DIR.
+  @Test func renderUsageRings() throws {
+    guard let output = ProcessInfo.processInfo.environment["OTTO_FIRST_RUN_SNAPSHOT_DIR"] else {
+      return
+    }
+    let reset = Date().addingTimeInterval(4 * 86400 + 3 * 3600)
+    let measured = ProviderUsageSummary(
+      provider: .claudeCode, accountLabel: nil,
+      windows: [
+        ProviderUsageWindow(
+          id: "claude-weekly", label: "Weekly", remainingFraction: 0.62, resetsAt: reset),
+        ProviderUsageWindow(
+          id: "claude-5h", label: "5-hour", remainingFraction: 0.3,
+          resetsAt: Date().addingTimeInterval(2 * 3600)),
+      ])
+    let unreported = ProviderUsageSummary(
+      provider: .pi, accountLabel: nil,
+      windows: [.unreported(id: "pi-weekly", label: "Weekly")])
+    let preview = ZStack {
+      Color(red: 0.085, green: 0.088, blue: 0.095)
+      HStack(alignment: .top, spacing: 28) {
+        VStack(spacing: 8) {
+          ProviderUsageRingButton(summary: measured, isPresented: .constant(false))
+          ProviderUsageRingButton(summary: unreported, isPresented: .constant(false))
+        }
+        VStack(alignment: .leading, spacing: 16) {
+          ProviderUsagePopoverView(summary: measured)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          ProviderUsagePopoverView(summary: unreported)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+      }
+      .padding(28)
+    }
+    try render(
+      preview, size: CGSize(width: 480, height: 300), to: "\(output)/usage-rings.png",
+      light: false)
+  }
+
   private func render<V: View>(_ view: V, size: CGSize, to path: String, light: Bool) throws {
     let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
     host.frame = CGRect(origin: .zero, size: size)
