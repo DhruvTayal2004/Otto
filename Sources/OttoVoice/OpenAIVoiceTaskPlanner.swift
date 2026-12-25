@@ -198,7 +198,10 @@ public actor OpenAIVoiceTaskPlanner: VoiceTaskPlanning {
       including their id, name, provider, and status). When the objective names one of them or
       an existing idle agent of the right provider already fits the task, set existingAgentID
       to that node's id and set provider to that agent's provider instead of creating a
-      duplicate. Set existingAgentID to null only when no existing agent fits.
+      duplicate. An agent that already worked on the same task or project is the one to
+      continue even when its status is done, stopped or failed, for example after it ran out of
+      usage: a prompt sent to it picks the work up where it ended. Set existingAgentID to null
+      only when no existing agent fits.
       """
     let userInput = """
       Objective:

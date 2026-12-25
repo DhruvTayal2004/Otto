@@ -214,6 +214,9 @@ struct OpenAIVoiceTaskPlannerTests {
         let format = ((body["text"] as? [String: Any])?["format"] as? [String: Any])
         #expect(format?["type"] as? String == "json_schema")
         #expect(format?["strict"] as? Bool == true)
+        // Issue #222: a matching agent that stopped or failed is continued, not duplicated.
+        let instructions = body["instructions"] as? String ?? ""
+        #expect(instructions.contains("even when its status is done, stopped or failed"))
         return (
           responseBody,
           HTTPURLResponse(
