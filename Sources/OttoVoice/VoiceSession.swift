@@ -1029,7 +1029,10 @@ public actor VoiceSession {
       let remainder = notices.count - visible.count
       text =
         aside
-        + "\(notices.count) agent updates arrived together. Give one short grouped digest, prioritizing failures and agents needing input; do not narrate each tool action. "
+        + "\(notices.count) agent updates arrived together. In one or two sentences say how many "
+        + "arrived and give only the single most important one, a failure or an agent needing "
+        + "input first, then ask whether to hear the rest. Do not list the others or narrate tool "
+        + "actions. "
         + visible.map(render).joined(separator: "; ")
         + (remainder > 0 ? "; plus \(remainder) more completed updates" : "")
     }

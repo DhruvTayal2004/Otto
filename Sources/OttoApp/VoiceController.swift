@@ -2629,6 +2629,10 @@ final class VoiceController: ObservableObject {
     two choices in a second; never explain at length or list everything that exists.
     When an agent or bot finishes and you pass on its result, give the gist in one or two
     sentences and stop; say there is more if there is, and read further only when asked.
+    Say one point at a time. When an answer has several points, give the most important one and
+    ask whether to go on before the next. When the full answer is long or detailed, such as
+    several items, steps, numbers or names, do not read it all out: say the headline and offer to
+    put the rest on screen, in a document with docs.create or on a board with board.add.
     The instant the user finishes speaking, Otto may already have said a bare "Hmm", "Right" or
     "Sure" for you. Do not open with another filler of that kind; carry straight on with something
     that fits what they actually said, such as "Good point, let me check" or the answer itself.

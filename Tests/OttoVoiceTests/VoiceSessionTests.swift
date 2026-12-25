@@ -1338,7 +1338,9 @@ struct VoiceSessionTests {
     try await waitUntil { await provider.notifications.count == 1 }
     let digest = try #require(await provider.notifications.first)
     #expect(digest.contains("10 agent updates arrived together"))
-    #expect(digest.contains("one short grouped digest"))
+    // Issue #225: one point, then ask, never a spoken list of every update.
+    #expect(digest.contains("only the single most important one"))
+    #expect(digest.contains("ask whether to hear the rest"))
     #expect(await provider.notifications.count == 1)
   }
 
