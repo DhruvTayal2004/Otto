@@ -114,14 +114,137 @@ private actor DelegationVoiceProviderProbe: VoiceProvider {
     eventContinuation.yield(.connected)
   }
 
+  private(set) var notifications: [String] = []
+
   func emit(_ event: VoiceProviderEvent) { eventContinuation.yield(event) }
+  func sendNotification(_ text: String) { notifications.append(text) }
   func sendToolResult(_ result: VoiceToolResult) { resultContinuation.yield(result) }
   func interrupt() { eventContinuation.yield(.interrupted) }
   func disconnect() { eventContinuation.yield(.disconnected) }
 }
 
+private struct FailingVoiceAgentSpawnTool: OttoTool {
+  struct Input: Codable, Sendable {}
+  struct Output: Codable, Sendable { var agentID: UUID }
+
+  static let definition = ToolDefinition(
+    name: "agent.spawn",
+    description: "Test agent launch that always fails",
+    inputSchema: VoiceAgentSpawnProbeTool.definition.inputSchema,
+    outputSchema: .objectSchema(),
+    requiredScopes: [],
+    riskLevel: .consequential
+  )
+
+  func call(_ input: Input, context: ToolContext) async throws -> Output {
+    throw ToolRegistryError.invalidInput("Codex is out of credits")
+  }
+}
+
+private struct FailingVoiceTaskPlanner: VoiceTaskPlanning {
+  func plan(
+    objective: String,
+    context: VoiceContext?,
+    availableProviders: [String]
+  ) async throws -> VoiceTaskPlan {
+    throw OpenAIVoiceTaskPlannerError.missingAPIKey
+  }
+}
+
+/// Emits a delegation call, lets the model's turn finish and returns what voice then says.
+private func spokenAfterDelegation(
+  session: VoiceSession, provider: DelegationVoiceProviderProbe, callID: String
+) async throws -> [String] {
+  await provider.emit(
+    .toolCall(
+      id: callID,
+      name: VoiceTaskDelegationTool.name,
+      arguments: .object(["objective": .string("Do both tasks")])
+    ))
+  let accepted = try await firstDelegationResult(from: provider.results)
+  #expect(accepted.result["accepted"] == .bool(true))
+  try await Task.sleep(for: .milliseconds(200))
+  await provider.emit(.speechFinished)
+  for _ in 0..<40 {
+    let spoken = await provider.notifications
+    if !spoken.isEmpty { return spoken }
+    try await Task.sleep(for: .milliseconds(100))
+  }
+  return []
+}
+
 @Suite("OpenAI voice delegation planner")
 struct OpenAIVoiceTaskPlannerTests {
+  @Test("An accepted handoff whose planner fails is reported to the user (#222)")
+  func plannerFailureIsReported() async throws {
+    let registry = ToolRegistry()
+    try await registry.register(VoiceAgentProvidersProbeTool())
+    let provider = DelegationVoiceProviderProbe()
+    let session = VoiceSession(
+      registry: registry,
+      context: ToolContext(actorID: "voice", scopes: [.agentControl, .canvasWrite]),
+      taskPlanner: FailingVoiceTaskPlanner()
+    )
+    await session.connect(provider: provider)
+    let spoken = try await spokenAfterDelegation(
+      session: session, provider: provider, callID: "planner-fails")
+    let notice = try #require(spoken.first)
+    #expect(notice.contains("could not start"))
+    #expect(notice.contains("OpenAI API key"))
+    await session.sleep()
+  }
+
+  @Test("An accepted handoff whose workers all fail to start is reported to the user (#222)")
+  func failedLaunchIsReported() async throws {
+    let registry = ToolRegistry()
+    try await registry.register(VoiceAgentProvidersProbeTool())
+    try await registry.register(FailingVoiceAgentSpawnTool())
+    let plan = VoiceTaskPlan(
+      summary: "Run both workstreams",
+      tasks: [
+        VoiceDelegatedTask(
+          title: "First", prompt: "Do the first task", expectedOutput: "First result",
+          provider: "Codex"),
+        VoiceDelegatedTask(
+          title: "Second", prompt: "Do the second task", expectedOutput: "Second result",
+          provider: "Codex"),
+      ]
+    )
+    let provider = DelegationVoiceProviderProbe()
+    let session = VoiceSession(
+      registry: registry,
+      context: ToolContext(actorID: "voice", scopes: [.agentControl, .canvasWrite]),
+      taskPlanner: StaticVoiceTaskPlanner(value: plan)
+    )
+    await session.connect(provider: provider)
+    let actionTask = Task<VoiceActionEvent?, Never> {
+      for await action in session.actions { return action }
+      return nil
+    }
+    await provider.emit(
+      .toolCall(
+        id: "failing-call",
+        name: VoiceTaskDelegationTool.name,
+        arguments: .object(["objective": .string("Do both tasks")])
+      ))
+    let accepted = try await firstDelegationResult(from: provider.results)
+    #expect(accepted.result["accepted"] == .bool(true))
+    _ = await actionTask.value
+    // The model's turn ends and the session is listening again, so the queued outcome is told.
+    await provider.emit(.speechFinished)
+    var spoken: [String] = []
+    for _ in 0..<40 {
+      spoken = await provider.notifications
+      if !spoken.isEmpty { break }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    let notice = try #require(spoken.first)
+    #expect(notice.contains("could not start"))
+    #expect(notice.contains("First: Codex is out of credits"))
+    #expect(await session.snapshot().lastError != nil)
+    await session.sleep()
+  }
+
   @Test("Voice acknowledges immediately and launches independent tasks concurrently")
   func asynchronousParallelLaunch() async throws {
     let launchProbe = ParallelLaunchProbe()

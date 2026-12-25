@@ -547,13 +547,45 @@ public actor VoiceSession {
           toolName: VoiceTaskDelegationTool.name,
           output: output
         ))
-      current.lastError = nil
-      appendTrace(
-        kind: .toolResult,
-        title: VoiceTaskDelegationTool.name,
-        detail: traceString(output),
-        succeeded: true
-      )
+      // The handoff was acknowledged before anything started, so the outcome has to be told
+      // afterwards: a plan with no tasks, or one whose workers all failed to launch, must not
+      // leave the user believing work is running (issue #222).
+      let tasks = output["tasks"]?.arrayValue ?? []
+      let startedCount = tasks.filter { $0["started"] == .bool(true) }.count
+      let launchErrors = tasks.compactMap { task -> String? in
+        guard task["started"] != .bool(true) else { return nil }
+        let title = task["title"]?.stringValue ?? "A task"
+        let reason = task["reason"]?.stringValue ?? task["error"]?.stringValue
+        return "\(title): \(reason ?? "did not start")"
+      }
+      if startedCount == 0 {
+        let message =
+          tasks.isEmpty
+          ? "the planner returned no tasks" : launchErrors.joined(separator: "; ")
+        current.lastError = message
+        appendTrace(
+          kind: .toolResult,
+          title: VoiceTaskDelegationTool.name,
+          detail: traceString(output),
+          succeeded: false
+        )
+        queueDelegationOutcome("The delegated work could not start: \(message)")
+      } else {
+        current.lastError = nil
+        appendTrace(
+          kind: .toolResult,
+          title: VoiceTaskDelegationTool.name,
+          detail: traceString(output),
+          succeeded: true
+        )
+        if !launchErrors.isEmpty {
+          queueDelegationOutcome(
+            "Started \(startedCount) of \(tasks.count) tasks. Could not start: "
+              + launchErrors.joined(separator: "; "))
+        }
+      }
+    } catch is CancellationError {
+      // Voice slept or the handoff was superseded; nothing failed that the user needs to hear.
     } catch {
       let message = VoiceFailureText.message(for: error)
       current.lastError = message
@@ -563,11 +595,27 @@ public actor VoiceSession {
         detail: VoiceFailureText.technicalDetail(for: error),
         succeeded: false
       )
-      if current.state == .listening {
-        await provider?.sendNotification("The delegated work could not start: \(message)")
-      }
+      queueDelegationOutcome("The delegated work could not start: \(message)")
     }
     delegationTasks[id] = nil
+  }
+
+  /// Delegation outcomes arrive after the spoken acknowledgement, usually while the model is
+  /// still speaking or thinking. Queue them with the agent notices so they are told once the
+  /// conversation is quiet instead of being dropped when the session is not listening.
+  private func queueDelegationOutcome(_ summary: String) {
+    // Same gates as agent notices: nothing is queued for a session that was put to sleep or
+    // switched off, so waking voice cannot replay a stale failure.
+    guard !Task.isCancelled, presentationEnabled else { return }
+    if !notificationPolicy.queueWhileSleeping,
+      provider == nil || [.sleeping, .disconnected, .error].contains(current.state)
+    {
+      return
+    }
+    pendingNotices.append(
+      AgentVoiceNotice(
+        agentID: UUID(), name: "Delegated work", status: .failed, summary: summary))
+    schedulePendingNoticeFlush()
   }
 
   private func sendTaskDelegationFailure(
@@ -701,6 +749,7 @@ public actor VoiceSession {
                   "started": .bool(false),
                   "reusedExistingAgent": .bool(true),
                   "error": .string(error.localizedDescription),
+                  "reason": .string(VoiceFailureText.message(for: error)),
                 ])
               )
             }
@@ -743,6 +792,7 @@ public actor VoiceSession {
                 "provider": .string(task.provider),
                 "started": .bool(false),
                 "error": .string(error.localizedDescription),
+                "reason": .string(VoiceFailureText.message(for: error)),
               ])
             )
           }
