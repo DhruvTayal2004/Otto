@@ -10,11 +10,24 @@ import OttoModels
 public struct WorktreeHandle: Codable, Sendable, Equatable {
   public var branch: String
   public var path: String
+  /// The checkout this worktree was created from, when that is not the Otto workspace itself.
+  /// Nil keeps meaning "the workspace repository", so handles saved before this field still work.
+  public var repositoryPath: String?
+  /// The folder inside the worktree the agent runs in, when the caller asked for a subfolder of
+  /// the checkout. Nil means the worktree's top level.
+  public var startDirectory: String?
 
-  public init(branch: String, path: String) {
+  public init(
+    branch: String, path: String, repositoryPath: String? = nil, startDirectory: String? = nil
+  ) {
     self.branch = branch
     self.path = path
+    self.repositoryPath = repositoryPath
+    self.startDirectory = startDirectory
   }
+
+  /// Where an agent using this worktree starts each run.
+  public var launchDirectory: String { startDirectory ?? path }
 }
 
 public struct WorktreeStatus: Codable, Sendable, Equatable {
@@ -61,9 +74,15 @@ public enum WorktreeError: Error, LocalizedError, Sendable {
   case activeBuild(String)
   case conflict([String])
   case noCommits(String)
+  case notARepository(String)
+  case noCommitToBranchFrom(String)
 
   public var errorDescription: String? {
     switch self {
+    case .notARepository(let path):
+      "Isolated worktrees need a Git checkout, and this folder is not inside one: \(path)"
+    case .noCommitToBranchFrom(let path):
+      "This repository has no commit yet, so there is nothing to branch an isolated worktree from: \(path)"
     case .git(let message): "Git worktree operation failed: \(message)"
     case .dirty(let path): "Worktree has uncommitted changes and was retained: \(path)"
     case .activeBuild(let path):
@@ -356,19 +375,7 @@ public actor GitWorktreeManager {
 
   @discardableResult
   private func runGit(_ arguments: [String], at directory: URL) throws -> String {
-    let process = Process()
-    let output = Pipe()
-    _ = fcntl(output.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-    process.arguments = ["-C", directory.path] + arguments
-    process.standardOutput = output
-    process.standardError = output
-    try process.run()
-    process.waitUntilExit()
-    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard process.terminationStatus == 0 else { throw WorktreeError.git(text) }
-    return text
+    try gitOutput(arguments, at: directory)
   }
 
   private func changedPaths(at directory: URL) throws -> Set<String> {
@@ -382,4 +389,22 @@ public actor GitWorktreeManager {
     )
     return Set((tracked + "\0" + untracked).split(separator: "\0").map(String.init))
   }
+}
+
+/// Runs `/usr/bin/git` in `directory` and returns its trimmed output, throwing on a non-zero exit.
+@discardableResult
+func gitOutput(_ arguments: [String], at directory: URL) throws -> String {
+  let process = Process()
+  let output = Pipe()
+  _ = fcntl(output.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+  process.arguments = ["-C", directory.path] + arguments
+  process.standardOutput = output
+  process.standardError = output
+  try process.run()
+  process.waitUntilExit()
+  let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+  guard process.terminationStatus == 0 else { throw WorktreeError.git(text) }
+  return text
 }

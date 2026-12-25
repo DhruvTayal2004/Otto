@@ -20,7 +20,7 @@ public enum VoiceFailureText {
     case .agentNotFound?: return "That agent is no longer open."
     case .agentBusy?:
       return
-        "That agent is busy with its current step. Call agent.send_prompt with interrupt: true to redirect it now, or wait for it to finish."
+        "That agent is busy with its current step. Send the prompt with agent.send_prompt and it is queued until the step ends; use interrupt: true only if it must stop what it is doing now."
     case .agentLaunchFailed?: return "The agent could not start. Try again."
     case nil: break
     }

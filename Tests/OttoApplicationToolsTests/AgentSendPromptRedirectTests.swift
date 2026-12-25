@@ -21,7 +21,8 @@ struct AgentSendPromptRedirectTests {
     try await waitFor(agentID: agentID, supervisor: supervisor) {
       $0.providerSessionID == "redirect-fixture"
     }
-    let tool = AgentSendPromptTool(supervisor: supervisor, adapters: [adapter])
+    let tool = AgentSendPromptTool(
+      supervisor: supervisor, adapters: [adapter], interruptGrace: .milliseconds(400))
     _ = try await tool.call(
       AgentPromptInput(agentID: agentID, prompt: "redirected", interrupt: true),
       context: ToolContext(actorID: "redirect-test", scopes: [.agentControl]))

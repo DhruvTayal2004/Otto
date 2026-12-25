@@ -29,7 +29,7 @@ struct VoiceFailureTextTests {
         == "That agent is no longer open.")
     #expect(
       VoiceFailureText.message(for: RuntimeError.invalidTransition(from: .working, to: .working))
-        == "That agent is busy with its current step. Call agent.send_prompt with interrupt: true to redirect it now, or wait for it to finish."
+        == "That agent is busy with its current step. Send the prompt with agent.send_prompt and it is queued until the step ends; use interrupt: true only if it must stop what it is doing now."
     )
     // A prompt refused because the process already ended is "stopped", not "busy".
     #expect(

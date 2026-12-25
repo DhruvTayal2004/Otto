@@ -630,6 +630,22 @@ final class VoiceController: ObservableObject {
         self.publishVoiceContext(snapshot: snapshot, canvas: canvas)
       }
     }
+    // Clips heard by audio.listen are transcribed on this Mac, on the same engines.
+    services.transcribeAudioClip = { clip in
+      let chosen = UserDefaults.standard.string(forKey: "otto.voice.localSpeechEngine")
+      do {
+        let text = try await AudioFileTranscription.transcribe(
+          clip,
+          preferring: chosen.flatMap(AudioFileTranscriptionEngine.init(rawValue:)).map { [$0] }
+            ?? [],
+          timeout: .seconds(120))
+        return .text(text)
+      } catch AudioFileTranscriptionError.nothingHeard {
+        return .noSpeech
+      } catch {
+        return .unavailable(error.localizedDescription)
+      }
+    }
     // Telegram voice notes are transcribed here, on the engine chosen in Voice settings first.
     services.telegram.transcribeRecording = { url in
       let chosen = UserDefaults.standard.string(forKey: "otto.voice.localSpeechEngine")

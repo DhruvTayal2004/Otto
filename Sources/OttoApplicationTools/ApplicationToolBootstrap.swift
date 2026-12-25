@@ -39,9 +39,14 @@ public enum ApplicationToolBootstrap {
     accountBoundary: AgentAccountBoundary? = nil,
     emailOriginal: EmailApprovalSummary.OriginalLookup? = nil,
     desktopControl: (any DesktopCommandRunning)? = nil,
-    dormantAgent: DormantAgentLookup? = nil
+    dormantAgent: DormantAgentLookup? = nil,
+    followUps: AgentFollowUpQueue? = nil,
+    audioListener: SystemAudioListener? = nil,
+    audioTranscriber: AudioClipTranscriber? = nil
   ) async throws {
     let worktreeManager = worktrees ?? GitWorktreeManager(repositoryPath: workspacePath)
+    let worktreeResolver = WorktreeManagerResolver(
+      primary: worktreeManager, primaryRepositoryPath: workspacePath)
     let orchestration = orchestration ?? .live(workspacePath: workspacePath)
     try await registry.register(NodeListTool(store: store))
     try await registry.register(NodeGetTool(store: store))
@@ -60,7 +65,7 @@ public enum ApplicationToolBootstrap {
         store: store,
         supervisor: supervisor,
         workspacePath: workspacePath,
-        worktrees: worktreeManager,
+        worktreeResolver: worktreeResolver,
         worktreeSessions: worktreeSessions,
         throttle: agentControlThrottle,
         accountBoundary: accountBoundary,
@@ -81,8 +86,13 @@ public enum ApplicationToolBootstrap {
         workspacePath: workspacePath,
         worktreeSessions: worktreeSessions,
         throttle: agentControlThrottle,
-        accountBoundary: accountBoundary
+        accountBoundary: accountBoundary,
+        followUps: followUps
       ))
+    if let followUps {
+      try await registry.register(AgentQueueListTool(followUps: followUps))
+      try await registry.register(AgentQueueCancelTool(followUps: followUps))
+    }
     try await registry.register(AgentSendInputTool(supervisor: supervisor))
     try await registry.register(AgentInterruptTool(supervisor: supervisor))
     try await registry.register(AgentStopTool(supervisor: supervisor))
@@ -291,16 +301,22 @@ public enum ApplicationToolBootstrap {
         RecordingStopTool(recorder: canvasRecorder, store: store, mediaRuntime: mediaRuntime))
       try await registry.register(RecordingStatusTool(recorder: canvasRecorder))
     }
+    if let audioListener {
+      try await registry.register(
+        AudioListenTool(listener: audioListener, transcriber: audioTranscriber))
+      try await registry.register(
+        AudioStatusTool(listener: audioListener, transcriptionConnected: audioTranscriber != nil))
+    }
     try await registry.register(EventWaitTool(bus: supervisor.eventBus, supervisor: supervisor))
     try await registry.register(DiagnosticsRunTool(workspacePath: workspacePath))
     try await registry.register(
-      WorktreeStatusTool(manager: worktreeManager, sessions: worktreeSessions))
+      WorktreeStatusTool(resolver: worktreeResolver, sessions: worktreeSessions))
     try await registry.register(
-      WorktreeDiffTool(manager: worktreeManager, sessions: worktreeSessions))
+      WorktreeDiffTool(resolver: worktreeResolver, sessions: worktreeSessions))
     try await registry.register(
-      WorktreeIntegrateTool(manager: worktreeManager, sessions: worktreeSessions))
+      WorktreeIntegrateTool(resolver: worktreeResolver, sessions: worktreeSessions))
     try await registry.register(
-      WorktreeCleanupTool(manager: worktreeManager, sessions: worktreeSessions))
+      WorktreeCleanupTool(resolver: worktreeResolver, sessions: worktreeSessions))
     if let documents {
       try await registry.register(
         DocumentCreateTool(store: store, documents: documents, projectPath: projectDocumentPath))

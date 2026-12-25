@@ -147,6 +147,68 @@ struct ApplicationControlPlaneTests {
     #expect(await store.snapshot.activeCanvasID == foreground.id)
   }
 
+  @Test("agent.spawn isolates a repository that is not the Otto workspace")
+  func isolatedWorktreeInAnotherRepository() async throws {
+    let root = URL(fileURLWithPath: "/tmp/otto-spawn-wt-\(UUID().uuidString.prefix(10))")
+    let workspace = root.appending(path: "workspace")
+    let repository = root.appending(path: "other-repo")
+    for folder in [workspace, repository] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    defer { try? FileManager.default.removeItem(at: root) }
+    for arguments in [
+      ["init"], ["config", "user.email", "otto@example.invalid"],
+      ["config", "user.name", "Otto Tests"], ["commit", "--allow-empty", "-m", "baseline"],
+    ] {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+      process.arguments = ["-C", repository.path] + arguments
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      try process.run()
+      process.waitUntilExit()
+      #expect(process.terminationStatus == 0)
+    }
+    let canvas = OttoCanvas(name: "Other repository")
+    let store = await CanvasStore(
+      snapshot: WorkspaceSnapshot(canvases: [canvas], activeCanvasID: canvas.id))
+    let supervisor = AgentSupervisor()
+    let sessions = WorktreeSessionStore()
+    let spawn = AgentSpawnTool(
+      store: store,
+      supervisor: supervisor,
+      workspacePath: workspace.path,
+      worktrees: GitWorktreeManager(repositoryPath: workspace.path),
+      worktreeSessions: sessions
+    )
+    let context = ToolContext(actorID: "worktree-agent", scopes: [.canvasWrite, .agentControl])
+
+    let created = try await spawn.call(
+      AgentSpawnProviderInput(
+        provider: .shell, displayName: "Builder", workingDirectory: repository.path, x: 0, y: 0,
+        isolatedWorktree: true),
+      context: context)
+    defer { Task { _ = try? await supervisor.stopIfPresent(agentID: created.agentID) } }
+
+    let path = try #require(created.worktreePath)
+    #expect(created.branch?.hasPrefix("otto/builder-") == true)
+    #expect(path.contains("/workspace/.otto/worktrees/other-repo-"))
+    #expect(FileManager.default.fileExists(atPath: path))
+    let handle = try #require(await sessions.handle(for: created.agentID))
+    #expect(handle.repositoryPath == GitRepositoryLocator.canonicalPath(repository.path))
+
+    // A folder that is not a checkout is refused clearly, and its node does not linger.
+    await #expect(throws: ToolRegistryError.self) {
+      try await spawn.call(
+        AgentSpawnProviderInput(
+          provider: .shell, workingDirectory: workspace.path + "/..", x: 0, y: 0,
+          isolatedWorktree: true),
+        context: context)
+    }
+    #expect(await store.activeCanvas.nodes.count == 1)
+    _ = try await supervisor.stopIfPresent(agentID: created.agentID)
+  }
+
   @Test("Named agents persist their launch definition and can restart in the same node")
   func namedAgentDefinitionAndRestart() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(

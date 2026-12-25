@@ -168,7 +168,7 @@ public struct AgentSpawnTool: OttoTool {
           description: "Permission mode: readOnly, workspaceWrite, or unrestricted"),
         "isolatedWorktree": .booleanSchema(
           description:
-            "Whether to run in a new isolated Git worktree. Defaults to false so the agent works directly in the selected directory."
+            "Whether to run in a new isolated Git worktree of the checkout that contains workingDirectory (any Git repository or linked worktree, not only the Otto workspace). Defaults to false so the agent works directly in the selected directory."
         ),
         "profileID": .stringSchema(
           description: "Otto-internal saved profile identifier; user-interface calls only"),
@@ -198,7 +198,7 @@ public struct AgentSpawnTool: OttoTool {
   private let store: CanvasStore
   private let supervisor: AgentSupervisor
   private let workspacePath: String
-  private let worktrees: GitWorktreeManager?
+  private let worktreeResolver: WorktreeManagerResolver?
   private let worktreeSessions: WorktreeSessionStore
   private let throttle: AgentControlThrottle
   private let defaultsSuiteName: String?
@@ -210,6 +210,7 @@ public struct AgentSpawnTool: OttoTool {
     supervisor: AgentSupervisor,
     workspacePath: String,
     worktrees: GitWorktreeManager? = nil,
+    worktreeResolver: WorktreeManagerResolver? = nil,
     worktreeSessions: WorktreeSessionStore = WorktreeSessionStore(),
     throttle: AgentControlThrottle = AgentControlThrottle(),
     defaultsSuiteName: String? = nil,
@@ -219,7 +220,11 @@ public struct AgentSpawnTool: OttoTool {
     self.store = store
     self.supervisor = supervisor
     self.workspacePath = workspacePath
-    self.worktrees = worktrees
+    self.worktreeResolver =
+      worktreeResolver
+      ?? worktrees.map {
+        WorktreeManagerResolver(primary: $0, primaryRepositoryPath: workspacePath)
+      }
     self.worktreeSessions = worktreeSessions
     self.throttle = throttle
     self.defaultsSuiteName = defaultsSuiteName
@@ -355,15 +360,18 @@ public struct AgentSpawnTool: OttoTool {
     var worktree: WorktreeHandle?
     do {
       if isolate {
-        guard requestedWorkspace == workspacePath else {
-          throw ToolRegistryError.invalidInput(
-            "Isolated worktrees are only available for the active Otto workspace")
-        }
-        guard let worktrees else {
+        guard let worktreeResolver else {
           throw ToolRegistryError.invalidInput(
             "Isolated worktrees are unavailable for this workspace")
         }
-        worktree = try await worktrees.create(name: node.displayName)
+        // Any Git checkout can be isolated, not only the Otto workspace: the worktree branches
+        // from the checkout the caller named and is managed against that repository.
+        do {
+          worktree = try await worktreeResolver.create(
+            name: node.displayName, in: requestedWorkspace)
+        } catch let error as WorktreeError {
+          throw ToolRegistryError.invalidInput(error.localizedDescription)
+        }
         if let worktree {
           await worktreeSessions.set(worktree, for: nodeID)
           _ = try await store.dispatch(
@@ -374,7 +382,7 @@ public struct AgentSpawnTool: OttoTool {
         }
       }
       let request = AgentLaunchRequest(
-        workspacePath: worktree?.path ?? requestedWorkspace,
+        workspacePath: worktree?.launchDirectory ?? requestedWorkspace,
         prompt: prompt.flatMap { $0.isEmpty ? nil : $0 },
         model: input.model,
         effort: input.effort,
@@ -398,7 +406,7 @@ public struct AgentSpawnTool: OttoTool {
         )
       }
     } catch {
-      if let worktree { try? await worktrees?.cleanup(worktree) }
+      if let worktree { try? await worktreeResolver?.manager(for: worktree).cleanup(worktree) }
       await worktreeSessions.remove(nodeID: nodeID)
       _ = try? await store.dispatch(.closeNode(nodeID), context: context)
       throw error
@@ -478,7 +486,8 @@ public struct AgentRestartTool: OttoTool {
     let permissionMode =
       AgentPermissionMode(rawValue: configuration.permissionMode) ?? .workspaceWrite
     let workingDirectory =
-      await worktreeSessions.handle(for: input.agentID)?.path ?? configuration.workingDirectory
+      await worktreeSessions.handle(for: input.agentID)?.launchDirectory
+      ?? configuration.workingDirectory
     _ = try await store.dispatch(
       .setNodeStatus(id: input.agentID, status: .starting, detail: "Restarting local runtime…"),
       context: context
@@ -569,16 +578,76 @@ public struct AgentPromptInput: Codable, Sendable {
   public var allowCrossAccount: Bool?
   /// When true, interrupts a busy agent mid-run and immediately redirects it with this prompt.
   public var interrupt: Bool?
+  /// Whether a prompt for a busy agent waits in its follow-up queue. Nil follows the caller:
+  /// agents, voice and the command line queue; Otto's own sends and routines do not.
+  public var queueIfBusy: Bool?
 
   public init(
     agentID: UUID, prompt: String, workingDirectory: String? = nil, allowCrossAccount: Bool? = nil,
-    interrupt: Bool? = nil
+    interrupt: Bool? = nil, queueIfBusy: Bool? = nil
   ) {
     self.agentID = agentID
     self.prompt = prompt
     self.workingDirectory = workingDirectory
     self.allowCrossAccount = allowCrossAccount
     self.interrupt = interrupt
+    self.queueIfBusy = queueIfBusy
+  }
+}
+
+/// One prompt waiting in an agent's follow-up queue.
+public struct AgentQueuedPrompt: Codable, Sendable, Equatable {
+  public var id: UUID
+  public var position: Int
+  public var prompt: String
+
+  public init(id: UUID, position: Int, prompt: String) {
+    self.id = id
+    self.position = position
+    self.prompt = prompt
+  }
+}
+
+/// An agent's follow-up queue as callers see it.
+public struct AgentFollowUpQueueState: Codable, Sendable, Equatable {
+  public var agentID: UUID
+  /// A paused queue holds its prompts until the person resumes it in the chat.
+  public var paused: Bool
+  public var items: [AgentQueuedPrompt]
+
+  public init(agentID: UUID, paused: Bool, items: [AgentQueuedPrompt]) {
+    self.agentID = agentID
+    self.paused = paused
+    self.items = items
+  }
+}
+
+/// The app's first-in, first-out follow-up queue, the same one the chat composer and bots use.
+/// Each queued prompt is delivered on its own once the agent's current turn ends, and the queue
+/// survives a restart. Injected because the queue lives above this module.
+public struct AgentFollowUpQueue: Sendable {
+  /// True while a prompt is queued or being delivered.
+  public var hasPending: @Sendable (UUID) async -> Bool
+  /// Appends a prompt and returns the queue; throws when it could not be saved.
+  public var enqueue: @Sendable (UUID, String) async throws -> AgentFollowUpQueueState
+  public var state: @Sendable (UUID) async -> AgentFollowUpQueueState
+  /// Removes one queued prompt, or every queued prompt when the ID is nil. Returns how many.
+  public var cancel: @Sendable (UUID, UUID?) async -> Int
+  /// Lets a queue that an interruption paused continue once the agent is free again.
+  public var resume: @Sendable (UUID) async -> Void
+
+  public init(
+    hasPending: @escaping @Sendable (UUID) async -> Bool,
+    enqueue: @escaping @Sendable (UUID, String) async throws -> AgentFollowUpQueueState,
+    state: @escaping @Sendable (UUID) async -> AgentFollowUpQueueState,
+    cancel: @escaping @Sendable (UUID, UUID?) async -> Int,
+    resume: @escaping @Sendable (UUID) async -> Void
+  ) {
+    self.hasPending = hasPending
+    self.enqueue = enqueue
+    self.state = state
+    self.cancel = cancel
+    self.resume = resume
   }
 }
 
@@ -820,6 +889,13 @@ public struct AgentStatusOutput: Codable, Sendable, Equatable {
   public var result: String?
   public var attentionReason: String?
   public var boundedOutput: String
+  /// True when the prompt was not sent yet: the agent was busy, so it waits in the follow-up
+  /// queue and is delivered automatically when the current turn ends.
+  public var queued: Bool? = nil
+  /// The prompt's place in the queue, starting at 1.
+  public var queuePosition: Int? = nil
+  /// A plain sentence saying what happened to a queued prompt.
+  public var message: String? = nil
 }
 
 public struct AgentResumeInput: Codable, Sendable {
@@ -873,7 +949,7 @@ public struct AgentSendPromptTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "agent.send_prompt",
     description:
-      "Sends a prompt to a stable agent. Interactive agents receive it directly; completed Codex or Claude runs continue automatically in the same node. Set interrupt=true to interrupt a busy agent mid-run and redirect it immediately with this prompt.",
+      "Sends a prompt to a stable agent. Interactive agents receive it directly; completed Codex or Claude runs continue automatically in the same node. If the agent is busy the prompt is queued (queued=true in the result) and delivered automatically, first in first out, when its current turn ends; nothing more is needed from the caller. Set interrupt=true only when the agent must drop what it is doing now: it stops the current turn and continues in the same session with this prompt.",
     inputSchema: agentPromptSchema(promptDescription: "Prompt to send"),
     outputSchema: .object(["type": .string("object")]),
     requiredScopes: [.agentControl],
@@ -887,7 +963,11 @@ public struct AgentSendPromptTool: OttoTool {
   private let adapters: [any AgentAdapter]
   private let throttle: AgentControlThrottle
   private let accountBoundary: AgentAccountBoundary?
+  private let followUps: AgentFollowUpQueue?
+  private let interruptGrace: Duration
 
+  /// `interruptGrace` is how long an interrupted run gets to wind down by itself before it is
+  /// terminated. Claude Code needs about a second to save its session and exit.
   public init(
     supervisor: AgentSupervisor,
     store: CanvasStore? = nil,
@@ -895,7 +975,9 @@ public struct AgentSendPromptTool: OttoTool {
     worktreeSessions: WorktreeSessionStore = WorktreeSessionStore(),
     adapters: [any AgentAdapter]? = nil,
     throttle: AgentControlThrottle = AgentControlThrottle(),
-    accountBoundary: AgentAccountBoundary? = nil
+    accountBoundary: AgentAccountBoundary? = nil,
+    followUps: AgentFollowUpQueue? = nil,
+    interruptGrace: Duration = .seconds(5)
   ) {
     self.supervisor = supervisor
     self.store = store
@@ -904,6 +986,33 @@ public struct AgentSendPromptTool: OttoTool {
     self.adapters = adapters ?? providerAdapters()
     self.throttle = throttle
     self.accountBoundary = accountBoundary
+    self.followUps = followUps
+    self.interruptGrace = interruptGrace
+  }
+
+  /// Whether this call may park its prompt in the follow-up queue. Otto's own sends must not:
+  /// the queue delivers through this tool, and a delivery that queued itself would never arrive.
+  private func queues(_ input: AgentPromptInput, context: ToolContext) -> AgentFollowUpQueue? {
+    guard let followUps, input.interrupt != true else { return nil }
+    let allowed =
+      input.queueIfBusy
+      ?? (context.source == .agent || context.source == .voice || context.source == .cli)
+    return allowed ? followUps : nil
+  }
+
+  private func enqueue(
+    _ input: AgentPromptInput, in queue: AgentFollowUpQueue
+  ) async throws -> AgentStatusOutput {
+    let state = try await queue.enqueue(input.agentID, input.prompt)
+    let position = max(1, state.items.count)
+    var result = try await output(for: input.agentID, supervisor: supervisor)
+    result.queued = true
+    result.queuePosition = position
+    result.message =
+      state.paused
+      ? "Queued (#\(position)). This agent's queue is paused, so the prompt is sent after the person resumes it in the chat."
+      : "Queued (#\(position)). The agent is busy; this prompt is delivered automatically when its current turn ends. Do not send it again."
+    return result
   }
 
   public func call(_ input: AgentPromptInput, context: ToolContext) async throws
@@ -930,6 +1039,16 @@ public struct AgentSendPromptTool: OttoTool {
       // and the only recovery is closing the node. Revive it from the persisted definition,
       // resuming the recorded provider session so the conversation continues.
       return try await reviveFromPersistedDefinition(input: input, context: context)
+    }
+    // First in, first out: a prompt never overtakes follow-ups that are already waiting, and a
+    // busy agent takes it once its current turn ends rather than refusing it.
+    if initial.provider != .shell, let queue = queues(input, context: context) {
+      let busy =
+        initial.executionMode == .oneShotProvider && initial.exitCode == nil
+        && [.starting, .working, .waitingPermission, .waitingUser].contains(initial.state)
+      if await queue.hasPending(input.agentID) || busy {
+        return try await enqueue(input, in: queue)
+      }
     }
     if initial.executionMode == .interactiveProvider {
       guard initial.provider != .shell,
@@ -959,7 +1078,8 @@ public struct AgentSendPromptTool: OttoTool {
         definition = nil
       }
       let worktree = await worktreeSessions.handle(for: input.agentID)
-      let workingDirectory = worktree?.path ?? definition?.workingDirectory ?? workspacePath
+      let workingDirectory =
+        worktree?.launchDirectory ?? definition?.workingDirectory ?? workspacePath
       let permissionMode =
         definition.flatMap { AgentPermissionMode(rawValue: $0.permissionMode) }
         ?? .workspaceWrite
@@ -987,12 +1107,20 @@ public struct AgentSendPromptTool: OttoTool {
       return try await output(for: input.agentID, supervisor: supervisor)
     }
 
+    var redirectResumesQueue = false
     if initial.exitCode == nil,
       ![.done, .failed, .interrupted, .stopped].contains(initial.state)
     {
       if input.interrupt == true {
+        // An interruption pauses the follow-up queue. That is right when the person presses
+        // Stop, but a redirect is not a stop: the follow-ups still run after the new prompt.
+        let queueWasPaused = await followUps?.state(input.agentID).paused ?? true
+        redirectResumesQueue = !queueWasPaused
         try await supervisor.interrupt(agentID: input.agentID, expectedRunID: initial.runID)
-        let deadline = ContinuousClock.now + .seconds(2)
+        // Give the provider time to end its turn by itself: it saves the session it will be
+        // resumed from. Terminating it is the fallback for one that ignores the interrupt.
+        let graceEnds = ContinuousClock.now + interruptGrace
+        let deadline = graceEnds + .seconds(3)
         var stoppedFallbackSent = false
         while ContinuousClock.now < deadline {
           let snapshot = try await supervisor.snapshot(agentID: input.agentID)
@@ -1000,7 +1128,7 @@ public struct AgentSendPromptTool: OttoTool {
             throw RuntimeError.staleRun(runID)
           }
           if snapshot.exitCode != nil || snapshot.state == .idle { break }
-          if !stoppedFallbackSent, ContinuousClock.now > deadline - .seconds(1) {
+          if !stoppedFallbackSent, ContinuousClock.now > graceEnds {
             stoppedFallbackSent = true
             try await supervisor.stop(agentID: input.agentID, expectedRunID: initial.runID)
           }
@@ -1010,6 +1138,7 @@ public struct AgentSendPromptTool: OttoTool {
           latest.exitCode == nil, latest.state == .idle
         {
           try await supervisor.sendPrompt(agentID: input.agentID, prompt: input.prompt)
+          if redirectResumesQueue { await followUps?.resume(input.agentID) }
           return try await output(for: input.agentID, supervisor: supervisor)
         }
       } else {
@@ -1029,7 +1158,8 @@ public struct AgentSendPromptTool: OttoTool {
     guard let adapter = adapters.first(where: { $0.provider == completed.provider }) else {
       throw ToolRegistryError.invalidInput("Provider cannot continue this agent")
     }
-    let fallback = await worktreeSessions.handle(for: input.agentID)?.path ?? workspacePath
+    let fallback =
+      await worktreeSessions.handle(for: input.agentID)?.launchDirectory ?? workspacePath
     let workingDirectory = try resolvedWorkingDirectory(input.workingDirectory, fallback: fallback)
     // Continuations must keep the node's configured permission mode, model, and effort — a
     // bypass-permissions agent should not silently fall back to approval prompts mid-thread.
@@ -1051,7 +1181,11 @@ public struct AgentSendPromptTool: OttoTool {
       } ?? .workspaceWrite,
       profileInstructions: savedDefinition?.profileInstructions
     )
-    if let sessionID = completed.providerSessionID, !sessionID.isEmpty {
+    // A run interrupted before it reported its session still continues the saved conversation.
+    let resumeSessionID =
+      [completed.providerSessionID, savedDefinition?.resumeSessionID]
+      .compactMap { $0 }.first { !$0.isEmpty }
+    if let sessionID = resumeSessionID {
       let canvasID = context.targetCanvasID ?? context.sourceCanvasID
       _ = try await supervisor.resumeOneShot(
         adapter: adapter,
@@ -1069,6 +1203,7 @@ public struct AgentSendPromptTool: OttoTool {
         canvasID: canvasID
       )
     }
+    if redirectResumesQueue { await followUps?.resume(input.agentID) }
     return try await output(for: input.agentID, supervisor: supervisor)
   }
 
@@ -1093,7 +1228,7 @@ public struct AgentSendPromptTool: OttoTool {
     }
     let worktree = await worktreeSessions.handle(for: input.agentID)
     let workingDirectory = try resolvedWorkingDirectory(
-      input.workingDirectory, fallback: worktree?.path ?? definition.workingDirectory)
+      input.workingDirectory, fallback: worktree?.launchDirectory ?? definition.workingDirectory)
     let request = AgentLaunchRequest(
       workspacePath: workingDirectory,
       prompt: input.prompt,
@@ -1214,7 +1349,8 @@ public struct AgentResumeTool: OttoTool {
     else {
       throw ToolRegistryError.invalidInput("Provider does not support session resume")
     }
-    let workingDirectory = await worktreeSessions.handle(for: input.agentID)?.path ?? workspacePath
+    let workingDirectory =
+      await worktreeSessions.handle(for: input.agentID)?.launchDirectory ?? workspacePath
     let savedDefinition = try? await store?.requiredNode(input.agentID, context: context)
       .agentDefinition
     let savedEntries = await loadPersistedTranscriptEntries(for: input.agentID, store: store)
@@ -1272,7 +1408,8 @@ public struct AgentResumeTool: OttoTool {
       throw ToolRegistryError.invalidInput("Saved provider does not support session resume")
     }
     let workingDirectory =
-      await worktreeSessions.handle(for: input.agentID)?.path ?? definition.workingDirectory
+      await worktreeSessions.handle(for: input.agentID)?.launchDirectory
+      ?? definition.workingDirectory
     let savedEntries = await loadPersistedTranscriptEntries(for: input.agentID, store: store)
     let restored: ProviderSessionStore.Harvest? =
       savedEntries.isEmpty
@@ -1419,6 +1556,74 @@ public struct AgentSendInputTool: OttoTool {
   }
 }
 
+public struct AgentQueueCancelInput: Codable, Sendable {
+  public var agentID: UUID
+  /// One queued prompt to remove; omit to remove every queued prompt.
+  public var messageID: UUID?
+
+  public init(agentID: UUID, messageID: UUID? = nil) {
+    self.agentID = agentID
+    self.messageID = messageID
+  }
+}
+
+public struct AgentQueueCancelOutput: Codable, Sendable, Equatable {
+  public var agentID: UUID
+  public var removedCount: Int
+  public var remainingCount: Int
+}
+
+/// Lists the prompts waiting for a busy agent, in the order they will be delivered.
+public struct AgentQueueListTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "agent.queue_list",
+    description:
+      "Lists the follow-up prompts queued for an agent session, in the order they will be delivered once its current turn ends.",
+    inputSchema: .objectSchema(
+      properties: ["agentID": .stringSchema(description: "Stable agent node UUID")],
+      required: ["agentID"]),
+    outputSchema: .objectSchema(),
+    requiredScopes: [.agentRead],
+    riskLevel: .read
+  )
+  private let followUps: AgentFollowUpQueue
+  public init(followUps: AgentFollowUpQueue) { self.followUps = followUps }
+  public func call(_ input: AgentStatusInput, context: ToolContext) async throws
+    -> AgentFollowUpQueueState
+  {
+    await followUps.state(input.agentID)
+  }
+}
+
+/// Withdraws prompts that have not been delivered yet. A prompt already being delivered stays.
+public struct AgentQueueCancelTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "agent.queue_cancel",
+    description:
+      "Removes follow-up prompts queued for an agent session before they are delivered: one by messageID from agent.queue_list, or all of them when messageID is omitted.",
+    inputSchema: .objectSchema(
+      properties: [
+        "agentID": .stringSchema(description: "Stable agent node UUID"),
+        "messageID": .stringSchema(
+          description: "Queued prompt ID from agent.queue_list; omit to remove all"),
+      ],
+      required: ["agentID"]),
+    outputSchema: .objectSchema(),
+    requiredScopes: [.agentControl],
+    riskLevel: .reversible
+  )
+  private let followUps: AgentFollowUpQueue
+  public init(followUps: AgentFollowUpQueue) { self.followUps = followUps }
+  public func call(_ input: AgentQueueCancelInput, context: ToolContext) async throws
+    -> AgentQueueCancelOutput
+  {
+    let removed = await followUps.cancel(input.agentID, input.messageID)
+    return AgentQueueCancelOutput(
+      agentID: input.agentID, removedCount: removed,
+      remainingCount: await followUps.state(input.agentID).items.count)
+  }
+}
+
 public struct AgentInterruptTool: OttoTool {
   public static let definition = agentControlDefinition(
     name: "agent.interrupt", description: "Interrupts the foreground agent process with SIGINT.")
@@ -1549,6 +1754,10 @@ private func agentPromptSchema(promptDescription: String) -> JSONValue {
       "interrupt": .booleanSchema(
         description:
           "Set true to interrupt a busy agent mid-run and redirect it immediately with this prompt"
+      ),
+      "queueIfBusy": .booleanSchema(
+        description:
+          "Whether a prompt for a busy agent waits in its follow-up queue (default true for agents and voice). Set false to get an error instead."
       ),
     ],
     required: ["agentID", "prompt"]

@@ -272,6 +272,7 @@ final class OttoSpaceController: ObservableObject {
       OttoBuddyController.shared.start(services: target.services, store: target.store)
       NotchIslandController.shared.start(services: target.services, store: target.store)
       SideAgentDockController.shared.start(services: target.services, store: target.store)
+      AudioListeningIndicatorController.shared.start(services: target.services)
       #if DEBUG
         OttoDevProbe.shared.attach(services: target.services)
       #endif

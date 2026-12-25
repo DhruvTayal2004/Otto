@@ -250,7 +250,9 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     bar), use the otto desktop tools: desktop.snapshot reads the app's elements with refs, \
     desktop.click, desktop.type and desktop.act work on a ref without taking focus, and \
     desktop.wait replaces sleeps. Snapshot again after every change to verify. If a desktop tool \
-    says it is not set up, call desktop.status and pass its setup line on to the person.
+    says it is not set up, call desktop.status and pass its setup line on to the person. \
+    To hear what the Mac or one app is playing (is it silent, how loud, what is said), call \
+    audio.listen: the person approves each short clip and nothing is saved.
 
     Documents: use docs.create for user-facing documents, spreadsheets, presentations and \
     whiteboards (fill a whiteboard with board.add), and \
@@ -348,7 +350,8 @@ public struct ClaudeCodeAdapter: AgentAdapter {
     You can coordinate other Otto agents when the user asks you to delegate or chain \
     work: agent.spawn creates a new agent (choose the provider the user named), \
     agent.send_prompt hands work or results to an existing agent by its node ID, and \
-    agent.get_result reads what it produced. To wait for another agent, call event.wait with \
+    agent.get_result reads what it produced. A prompt sent to a busy agent is queued and \
+    delivered when its current turn ends, so do not interrupt it or send the prompt twice. To wait for another agent, call event.wait with \
     the target nodeID and types ["agent.run_completed", "agent.run_failed"] — never poll \
     agent.get_status in a loop. Write shared artifacts like plans to a file with \
     docs.create so the user can find them in Documents; use docs.read to share their content with agents. Delegation is rate-limited; if \

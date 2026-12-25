@@ -262,6 +262,18 @@ public final class ApplicationServices: ObservableObject {
   /// REC indicator. Reflected into `isRecordingCanvas` for SwiftUI.
   public let canvasRecorder = CanvasRecorder()
   @Published public private(set) var isRecordingCanvas = false
+  /// Hears short, approved clips of what the Mac is playing for `audio.listen`. The capture in
+  /// progress is reflected into `audioListening` so the app can show its indicator.
+  public let audioListener = SystemAudioListener()
+  @Published public private(set) var audioListening: AudioListeningActivity?
+  /// Transcribes a clip on this Mac. Set by the app, which owns the speech engines; until then
+  /// `audio.listen` still reports silence and loudness and says speech is unavailable.
+  public var transcribeAudioClip: AudioClipTranscriber?
+
+  /// Ends the audio capture in progress, for the indicator's Stop button.
+  public func stopListeningToAudio() {
+    Task { await audioListener.stop() }
+  }
   public let worktreeManager: GitWorktreeManager
   public let worktreeSessions: WorktreeSessionStore
   public let observability: ObservabilityStore?
@@ -293,6 +305,50 @@ public final class ApplicationServices: ObservableObject {
         }
       }
     )
+  }
+
+  /// The follow-up queue as `agent.send_prompt` and the `agent.queue_*` tools reach it. One queue
+  /// serves the chat composer, bots and tool callers, so their prompts keep a single order.
+  private func agentFollowUpQueue() -> AgentFollowUpQueue {
+    AgentFollowUpQueue(
+      hasPending: { [weak self] id in await self?.messageQueue.hasPending(agentID: id) ?? false },
+      enqueue: { [weak self] id, text in
+        guard let self else { throw ToolRegistryError.invalidInput("Otto unavailable") }
+        return try await self.enqueueFollowUp(agentID: id, text: text)
+      },
+      state: { [weak self] id in
+        await self?.followUpQueueState(agentID: id)
+          ?? AgentFollowUpQueueState(agentID: id, paused: false, items: [])
+      },
+      cancel: { [weak self] id, messageID in
+        await self?.cancelFollowUps(agentID: id, messageID: messageID) ?? 0
+      },
+      resume: { [weak self] id in await self?.messageQueue.resume(id) }
+    )
+  }
+
+  private func enqueueFollowUp(agentID: UUID, text: String) throws -> AgentFollowUpQueueState {
+    guard messageQueue.enqueue(agentID: agentID, text: text) else {
+      throw ToolRegistryError.invalidInput(
+        messageQueue.errors[agentID] ?? "The follow-up could not be saved. Please retry.")
+    }
+    return followUpQueueState(agentID: agentID)
+  }
+
+  private func followUpQueueState(agentID: UUID) -> AgentFollowUpQueueState {
+    AgentFollowUpQueueState(
+      agentID: agentID,
+      paused: messageQueue.paused.contains(agentID),
+      items: messageQueue.visibleMessages(agentID: agentID).enumerated().map { index, item in
+        AgentQueuedPrompt(id: item.id, position: index + 1, prompt: item.text)
+      })
+  }
+
+  private func cancelFollowUps(agentID: UUID, messageID: UUID?) -> Int {
+    guard let messageID else { return messageQueue.clearVisible(agentID: agentID) }
+    let before = messageQueue.pendingVisibleCount(agentID: agentID)
+    messageQueue.remove(agentID: agentID, messageID: messageID)
+    return max(0, before - messageQueue.pendingVisibleCount(agentID: agentID))
   }
 
   /// Messages an agent when `agent.spawn` or `terminal.run` work it started finishes after its
@@ -727,7 +783,15 @@ public final class ApplicationServices: ObservableObject {
         emailOriginal: { [weak self] toolName, input, context in
           await self?.emailOriginal(toolName: toolName, input: input, context: context)
         },
-        dormantAgent: { [weak self] id in await self?.dormantAgentSnapshot(id) }
+        dormantAgent: { [weak self] id in await self?.dormantAgentSnapshot(id) },
+        followUps: agentFollowUpQueue(),
+        audioListener: audioListener,
+        audioTranscriber: { [weak self] clip in
+          guard let transcribe = await self?.transcribeAudioClip else {
+            return .unavailable("No on-device speech engine is connected.")
+          }
+          return await transcribe(clip)
+        }
       )
       try await registry.register(
         AgentProfileOpenTool { [weak self] name, forceNew in
@@ -777,6 +841,12 @@ public final class ApplicationServices: ObservableObject {
         guard let stateChanges = self?.canvasRecorder.stateChanges else { return }
         for await active in stateChanges {
           self?.isRecordingCanvas = active
+        }
+      }
+      Task { [weak self] in
+        guard let changes = self?.audioListener.activityChanges else { return }
+        for await activity in changes {
+          self?.audioListening = activity
         }
       }
       let token = await authenticator.issue(

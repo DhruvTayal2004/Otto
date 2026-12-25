@@ -36,16 +36,16 @@ public struct WorktreeStatusTool: OttoTool {
     requiredScopes: [.agentRead],
     riskLevel: .read
   )
-  private let manager: GitWorktreeManager
+  private let resolver: WorktreeManagerResolver
   private let sessions: WorktreeSessionStore
-  public init(manager: GitWorktreeManager, sessions: WorktreeSessionStore) {
-    self.manager = manager
+  public init(resolver: WorktreeManagerResolver, sessions: WorktreeSessionStore) {
+    self.resolver = resolver
     self.sessions = sessions
   }
   public func call(_ input: WorktreeNodeInput, context: ToolContext) async throws -> WorktreeStatus
   {
     let handle = try await requiredHandle(input.nodeID, sessions: sessions)
-    return try await manager.status(handle)
+    return try await resolver.manager(for: handle).status(handle)
   }
 }
 
@@ -58,10 +58,10 @@ public struct WorktreeDiffTool: OttoTool {
     requiredScopes: [.agentRead],
     riskLevel: .read
   )
-  private let manager: GitWorktreeManager
+  private let resolver: WorktreeManagerResolver
   private let sessions: WorktreeSessionStore
-  public init(manager: GitWorktreeManager, sessions: WorktreeSessionStore) {
-    self.manager = manager
+  public init(resolver: WorktreeManagerResolver, sessions: WorktreeSessionStore) {
+    self.resolver = resolver
     self.sessions = sessions
   }
   public func call(_ input: WorktreeNodeInput, context: ToolContext) async throws
@@ -71,7 +71,7 @@ public struct WorktreeDiffTool: OttoTool {
     return WorktreeDiffOutput(
       nodeID: input.nodeID,
       branch: handle.branch,
-      diff: try await manager.diff(handle)
+      diff: try await resolver.manager(for: handle).diff(handle)
     )
   }
 }
@@ -86,17 +86,17 @@ public struct WorktreeCleanupTool: OttoTool {
     riskLevel: .destructive,
     requiresConfirmation: true
   )
-  private let manager: GitWorktreeManager
+  private let resolver: WorktreeManagerResolver
   private let sessions: WorktreeSessionStore
-  public init(manager: GitWorktreeManager, sessions: WorktreeSessionStore) {
-    self.manager = manager
+  public init(resolver: WorktreeManagerResolver, sessions: WorktreeSessionStore) {
+    self.resolver = resolver
     self.sessions = sessions
   }
   public func call(_ input: WorktreeNodeInput, context: ToolContext) async throws
     -> WorktreeCleanupOutput
   {
     let handle = try await requiredHandle(input.nodeID, sessions: sessions)
-    try await manager.cleanup(handle)
+    try await resolver.manager(for: handle).cleanup(handle)
     await sessions.remove(nodeID: input.nodeID)
     return WorktreeCleanupOutput(
       nodeID: input.nodeID,
@@ -110,16 +110,16 @@ public struct WorktreeIntegrateTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "worktree.integrate",
     description:
-      "Integrates committed work from an isolated agent worktree into the active repository. Both checkouts must be clean; conflicts are aborted without leaving the repository mid-cherry-pick.",
+      "Integrates committed work from an isolated agent worktree into the repository it was created from. Both checkouts must be clean; conflicts are aborted without leaving the repository mid-cherry-pick.",
     inputSchema: worktreeNodeSchema(),
     outputSchema: .object(["type": .string("object")]),
     requiredScopes: [.agentControl],
     riskLevel: .consequential
   )
-  private let manager: GitWorktreeManager
+  private let resolver: WorktreeManagerResolver
   private let sessions: WorktreeSessionStore
-  public init(manager: GitWorktreeManager, sessions: WorktreeSessionStore) {
-    self.manager = manager
+  public init(resolver: WorktreeManagerResolver, sessions: WorktreeSessionStore) {
+    self.resolver = resolver
     self.sessions = sessions
   }
   public func call(_ input: WorktreeNodeInput, context: ToolContext) async throws
@@ -130,7 +130,7 @@ public struct WorktreeIntegrateTool: OttoTool {
         "An agent can only integrate its own isolated worktree")
     }
     let handle = try await requiredHandle(input.nodeID, sessions: sessions)
-    let result = try await manager.integrate(handle)
+    let result = try await resolver.manager(for: handle).integrate(handle)
     return WorktreeIntegrateOutput(
       nodeID: input.nodeID,
       branch: handle.branch,

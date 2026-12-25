@@ -242,6 +242,10 @@ public actor AgentSupervisor {
     /// change. The SIGTERM exit and the unanswered stream that follow are then the expected
     /// result of that request and must not be reported as the provider failing.
     var stopRequested = false
+    /// Set when Otto asked this run to stop its current turn. What the provider prints while
+    /// winding down (Claude Code reports `error_during_execution`, then exits 0) describes the
+    /// interruption, not a crash, so it must not turn the run into a failure.
+    var interruptRequested = false
     var promptTextFilter = InteractiveTextFilter()
     var promptScanBuffer: String
     var activeInteractivePrompt: String?
@@ -821,6 +825,7 @@ public actor AgentSupervisor {
       }
       throw error
     }
+    agent.interruptRequested = false
     agent.snapshot.runID = UUID()
     agent.snapshot.completedAt = nil
     agent.snapshot.state = .working
@@ -1026,6 +1031,7 @@ public actor AgentSupervisor {
     denyPendingPermissions(agentID: agentID)
     cancelPendingChoices(agentID: agentID)
     try agent.process.interrupt()
+    agent.interruptRequested = true
     transition(&agent, to: .interrupted, confidence: 1)
     agents[agentID] = agent
     refreshDelegatingParent(agentID)
@@ -1525,8 +1531,28 @@ public actor AgentSupervisor {
     let screenDriven = agent.snapshot.executionMode == .interactiveProvider
     let object = providerJSONObject(line)
     agent.liveText.ingest(object)
-    for event in agent.parser.ingest(line: line, object: object) {
+    let events = agent.parser.ingest(line: line, object: object)
+    // An interrupted run's last records are the provider reporting that it was cut short.
+    // Recording them as a failure showed "Run failed with exit -1" (the process had not exited
+    // yet, so there was no code), told waiting agents the run had crashed, and paused its
+    // follow-ups. A headless run cannot go back to work after an interrupt either: late records
+    // of the turn being wound down would otherwise make the exit that follows look like a crash.
+    let interrupted = agent.interruptRequested
+    let headless = agent.snapshot.executionMode == .oneShotProvider
+    let interruptedFailure = interrupted && events.contains { Self.isFailedState($0) }
+    for event in events {
       if screenDriven, Self.isTextGuessedWait(event) { continue }
+      if interrupted {
+        switch event {
+        case .state(.failed, _): continue
+        case .diagnostic where interruptedFailure: continue
+        case .state(.working, _) where headless, .state(.idle, _) where headless: continue
+        case .state(.working, _), .state(.idle, _):
+          // A native harness lives on after an interrupt; its next turn is judged normally.
+          agent.interruptRequested = false
+        default: break
+        }
+      }
       switch event {
       case .sessionStarted(let sessionID):
         agent.snapshot.providerSessionID = sessionID
@@ -2011,6 +2037,11 @@ public actor AgentSupervisor {
     }
   }
 
+  private static func isFailedState(_ event: ParsedAgentEvent) -> Bool {
+    if case .state(.failed, _) = event { return true }
+    return false
+  }
+
   private func processExited(id: UUID, runID: UUID, code: Int32) {
     interactiveCompletionTasks[id]?.cancel()
     interactiveCompletionTasks[id] = nil
@@ -2030,7 +2061,7 @@ public actor AgentSupervisor {
     // record report their result here; the rest return nothing because they already have.
     // A stream that Otto cut short has no answer by design. OpenCode's parser reads an empty
     // stream as "completed without a response", which is true of a crash and false of a stop.
-    let stopped = agent.stopRequested
+    let stopped = agent.stopRequested || agent.interruptRequested
     for event in agent.parser.finish() {
       switch event {
       case .state(let state, let confidence):
@@ -2078,7 +2109,10 @@ public actor AgentSupervisor {
       // Output still draining after the stop can report WORKING again; the exit that follows is
       // still Otto's own SIGTERM (143), not a failure.
       let exitState: AgentLifecycleState =
-        agent.stopRequested ? .stopped : (code == 0 ? agent.successfulExitState : .failed)
+        agent.stopRequested
+        ? .stopped
+        : agent.interruptRequested
+          ? .interrupted : (code == 0 ? agent.successfulExitState : .failed)
       transition(&agent, to: exitState, confidence: 1)
     }
     eventContinuation.yield(.exited(agentID: id, code: code))

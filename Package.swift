@@ -291,7 +291,7 @@ let package = Package(
       name: "OttoApplicationToolsTests",
       dependencies: [
         "OttoApplicationTools", "OttoControl", "OttoCore", "OttoDocuments", "OttoMCP",
-        "OttoModels", "OttoRuntime", "OttoTools", "OttoWorktrees",
+        "OttoMedia", "OttoModels", "OttoRuntime", "OttoTools", "OttoWorktrees",
       ]
     ),
     .testTarget(
