@@ -232,7 +232,12 @@ private let docProperty = JSONValue.stringSchema(
 
 public struct AppOpenInput: Codable, Sendable {
   public var place: String
-  public init(place: String) { self.place = place }
+  /// With place "settings": which settings page to show.
+  public var section: String?
+  public init(place: String, section: String? = nil) {
+    self.place = place
+    self.section = section
+  }
 }
 
 public struct AppOpenOutput: Codable, Sendable, Equatable {
@@ -245,17 +250,27 @@ public struct AppOpenOutput: Codable, Sendable, Equatable {
 public struct AppOpenTool: OttoTool {
   public static let places = [
     "home", "chat", "documents", "dashboards", "browser", "activity", "automations", "skills",
-    "files",
+    "files", "settings",
+  ]
+  /// Otto's Settings pages, by the identifiers the Settings window uses.
+  public static let settingsSections = [
+    "voice", "shortcuts", "appearance", "notifications", "agentDock", "ottoOnScreen", "desktop",
+    "agents", "models", "accounts", "summarizer", "websites", "connectors", "cloud", "backup",
   ]
   public static let definition = ToolDefinition(
     name: "app.open",
     description:
       "Shows a place in Otto on screen so the user is looking at it: home, chat, documents, "
-      + "dashboards, browser, activity, automations, skills or files. Use docs.open instead to "
-      + "show one particular document, spreadsheet, presentation or whiteboard.",
+      + "dashboards, browser, activity, automations, skills, files or settings (with section "
+      + "to pick a Settings page). Use docs.open instead to show one particular document, "
+      + "spreadsheet, presentation or whiteboard, session.open for a session and "
+      + "profile.switch for another space.",
     inputSchema: .objectSchema(
       properties: [
-        "place": .stringSchema(description: "One of: \(places.joined(separator: ", "))")
+        "place": .stringSchema(description: "One of: \(places.joined(separator: ", "))"),
+        "section": .stringSchema(
+          description:
+            "Only with place settings. One of: \(settingsSections.joined(separator: ", "))"),
       ], required: ["place"]),
     outputSchema: .objectSchema(), requiredScopes: [.canvasWrite], riskLevel: .reversible)
   private let handler: @Sendable (AppOpenInput) async throws -> AppOpenOutput
@@ -676,8 +691,25 @@ extension ApplicationServices {
       throw ToolRegistryError.invalidInput(
         "Unknown place. Use one of: \(AppOpenTool.places.joined(separator: ", ")).")
     }
-    placeNavigationRequest = PlaceNavigationRequest(place: place)
-    return AppOpenOutput(showing: place)
+    guard place == "settings" else {
+      placeNavigationRequest = PlaceNavigationRequest(place: place)
+      return AppOpenOutput(showing: place)
+    }
+    let requested = input.section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let section =
+      requested.isEmpty
+      ? nil
+      : AppOpenTool.settingsSections.first {
+        $0.caseInsensitiveCompare(requested.replacingOccurrences(of: " ", with: ""))
+          == .orderedSame
+      }
+    if !requested.isEmpty, section == nil {
+      throw ToolRegistryError.invalidInput(
+        "Unknown settings section. Use one of: "
+          + "\(AppOpenTool.settingsSections.joined(separator: ", ")).")
+    }
+    placeNavigationRequest = PlaceNavigationRequest(place: place, settingsSection: section)
+    return AppOpenOutput(showing: section.map { "settings: \($0)" } ?? "settings")
   }
 
   func openOffice(_ input: OfficeDocRef) throws -> OfficeOutput {

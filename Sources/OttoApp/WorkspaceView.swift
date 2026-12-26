@@ -484,6 +484,13 @@ struct WorkspaceView: View {
       showingPersonalHome = true
       return
     }
+    if request.place == "settings" {
+      if let section = request.settingsSection, OttoSettingsPage(rawValue: section) != nil {
+        UserDefaults.standard.set(section, forKey: OttoSettingsPage.storageKey)
+      }
+      NotificationCenter.default.post(name: .ottoOpenSettings, object: nil)
+      return
+    }
     let destinations: [String: ChatSurfaceDestination] = [
       "chat": .conversation, "documents": .documents, "dashboards": .dashboards,
       "browser": .browser, "activity": .activity, "automations": .routines, "skills": .skills,

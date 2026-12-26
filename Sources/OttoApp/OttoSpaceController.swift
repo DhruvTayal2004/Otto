@@ -132,6 +132,13 @@ final class OttoSpaceController: ObservableObject {
 
   func startActive() {
     active.start()
+    if presentationEnabled {
+      // profile.switch from voice or an agent goes through the same path as the space menu.
+      ApplicationServices.spaceSwitchHandler = { [weak self] profile in
+        try await self?.switchTo(profile)
+      }
+      ScreenPresenceIndicatorController.shared.start(spaces: self)
+    }
     presentActive(previous: nil)
   }
 

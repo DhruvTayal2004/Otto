@@ -196,7 +196,13 @@ enum RelayQualificationRecordingState: Equatable {
 @MainActor
 final class VoiceController: ObservableObject {
   private static let logger = Logger(subsystem: "io.openotto.desktop", category: "Voice")
-  @Published private(set) var snapshot = VoiceSessionSnapshot(state: .sleeping)
+  @Published private(set) var snapshot = VoiceSessionSnapshot(state: .sleeping) {
+    didSet { refreshMicrophoneLive() }
+  }
+  /// True while Otto is hearing the person: an open conversation with the microphone on, or a
+  /// local command or dictation being captured. Wake-word standby does not count; it only
+  /// listens for "Otto" on this Mac. The screen-presence indicator shows while this is true.
+  @Published private(set) var microphoneLive = false
   @Published private(set) var hasAPIKey = false
   @Published private(set) var configuredVoiceEngines: Set<VoiceEngine> = []
   @Published private(set) var credentialError: String?
@@ -204,7 +210,9 @@ final class VoiceController: ObservableObject {
   @Published private(set) var dictationUpdate = DictationUpdate(state: .idle)
   @Published private(set) var dictationDraft: DictationDraft?
   @Published private(set) var commandUpdate = LocalCommandUpdate(state: .idle)
-  @Published private(set) var activeMode: VoiceInteractionMode?
+  @Published private(set) var activeMode: VoiceInteractionMode? {
+    didSet { refreshMicrophoneLive() }
+  }
   @Published private(set) var previewState = VoicePreviewState.idle
   @Published private(set) var previewError: String?
   @Published private(set) var talkTransition: VoiceTalkTransition?
@@ -430,7 +438,9 @@ final class VoiceController: ObservableObject {
   private var pushToTalkMonitor: VoicePushToTalkMonitor?
   private var commandHoldMonitor: VoicePushToTalkMonitor?
   private var dictateHoldMonitor: VoicePushToTalkMonitor?
-  private var cloudMicrophoneEnabled = false
+  private var cloudMicrophoneEnabled = false {
+    didSet { refreshMicrophoneLive() }
+  }
   private var resumeVoiceAfterWake = false
   private var resumeMicAfterWake = false
   private var wakeRecoveryTask: Task<Void, Never>?
@@ -1678,6 +1688,32 @@ final class VoiceController: ObservableObject {
   private func stopLocalCapture() async {
     await cancelCommand()
     await cancelDictation()
+  }
+
+  private func refreshMicrophoneLive() {
+    let live =
+      switch activeMode {
+      case .talk: isActivelyConversing
+      case .command, .dictate: true
+      case nil: false
+      }
+    if live != microphoneLive { microphoneLive = live }
+  }
+
+  /// The screen-presence indicator's Stop: ends whatever is using the microphone without acting
+  /// on anything half-heard.
+  func stopListening() async {
+    switch activeMode {
+    case .talk:
+      if isCloudVoiceActive {
+        await toggleTalk()
+      } else {
+        activeMode = nil
+      }
+    case .command: await cancelCommand()
+    case .dictate: await cancelDictation()
+    case nil: break
+    }
   }
 
   private func cancelCommand() async {

@@ -99,15 +99,28 @@ public struct AgentDesktopRunner: DesktopCommandRunning {
       if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
     // Drain both pipes before waiting: a large snapshot fills the pipe buffer long before exit.
-    async let outputData = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
-      .value
-    async let errorData = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
-      .value
-    let (stdout, stderr) = await (outputData, errorData)
-    while process.isRunning { try? await Task.sleep(for: .milliseconds(10)) }
+    // Cancelling the call (the person pressed Stop) ends the process instead of letting the
+    // click or keystroke land anyway.
+    let (stdout, stderr) = await withTaskCancellationHandler {
+      async let outputData = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
+        .value
+      async let errorData = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
+        .value
+      let drained = await (outputData, errorData)
+      while process.isRunning { try? await Task.sleep(for: .milliseconds(10)) }
+      return drained
+    } onCancel: {
+      guard process.isRunning else { return }
+      process.terminate()
+      Task.detached {
+        try? await Task.sleep(for: .milliseconds(500))
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+      }
+    }
     watchdog.cancel()
     let command = arguments.first ?? ""
     if timedOut.value { throw DesktopControlError.timedOut(command) }
+    try Task.checkCancellation()
 
     let errorText = String(decoding: stderr, as: UTF8.self)
       .trimmingCharacters(in: .whitespacesAndNewlines)

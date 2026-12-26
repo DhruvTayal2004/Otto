@@ -84,11 +84,14 @@ public struct PlaceNavigationRequest: Identifiable, Equatable, Sendable {
   public let place: String
   /// The file to show, when the place is Documents and one file was asked for.
   public let documentPath: String?
+  /// The Settings page to show, when the place is "settings".
+  public let settingsSection: String?
 
-  public init(place: String, documentPath: String? = nil) {
+  public init(place: String, documentPath: String? = nil, settingsSection: String? = nil) {
     id = UUID()
     self.place = place
     self.documentPath = documentPath
+    self.settingsSection = settingsSection
   }
 }
 

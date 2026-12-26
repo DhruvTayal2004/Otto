@@ -41,7 +41,7 @@ public struct ProfileListTool: OttoTool {
   public static let definition = ToolDefinition(
     name: "profile.list",
     description:
-      "Lists the user's Otto spaces (for example Work, Personal, Side Hustle) and whether agents in this space may look into the others.",
+      "Lists the user's Otto spaces (for example Work, Personal, Side Hustle) and whether agents in this space may look into the others. Open one with profile.switch.",
     inputSchema: .objectSchema(), outputSchema: .objectSchema(), requiredScopes: [.agentRead],
     riskLevel: .read)
   private let handler: @Sendable () async throws -> ProfileListOutput
@@ -72,6 +72,56 @@ public struct ProfileSearchTool: OttoTool {
   public func call(_ input: ProfileSearchInput, context: ToolContext) async throws
     -> ProfileSearchOutput
   { try await handler(input) }
+}
+
+public struct ProfileSwitchInput: Codable, Sendable {
+  public var profile: String
+  public init(profile: String) { self.profile = profile }
+}
+
+public struct ProfileSwitchOutput: Codable, Sendable, Equatable {
+  /// The space Otto is opening, or already showing.
+  public var profile: String
+  public var alreadyShowing: Bool
+  public var note: String
+}
+
+/// Brings another space to the front, the way the space menu does. The person sees it change;
+/// voice carries on in the new space. Agents and automations need the person's approval first,
+/// the same as other actions that change what is on screen for them.
+public struct ProfileSwitchTool: OttoTool {
+  public static let definition = ToolDefinition(
+    name: "profile.switch",
+    description:
+      "Switches Otto to another of the user's spaces (see profile.list), so that space's chats, "
+      + "bots, documents and memory are what the user sees and works in. Use it when the user "
+      + "asks to go to, open or work in another space. Voice keeps talking in the new space. "
+      + "This call's own agent stays in its current space.",
+    inputSchema: .objectSchema(
+      properties: [
+        "profile": .stringSchema(description: "The space's name, as profile.list shows it")
+      ], required: ["profile"]),
+    outputSchema: .objectSchema(), requiredScopes: [.canvasWrite], riskLevel: .reversible)
+  private let handler: @Sendable (ProfileSwitchInput) async throws -> ProfileSwitchOutput
+  public init(
+    handler: @escaping @Sendable (ProfileSwitchInput) async throws -> ProfileSwitchOutput
+  ) { self.handler = handler }
+  public func call(_ input: ProfileSwitchInput, context: ToolContext) async throws
+    -> ProfileSwitchOutput
+  {
+    // The person asked by voice or in the interface; anything acting on its own asks first.
+    if Self.needsApproval(context) {
+      throw ToolRegistryError.confirmationRequired(Self.definition.name)
+    }
+    return try await handler(input)
+  }
+
+  static func needsApproval(_ context: ToolContext) -> Bool {
+    switch context.source {
+    case .agent, .automation: !context.confirmed
+    case .userInterface, .voice, .cli, .system: false
+    }
+  }
 }
 
 /// What to bring into a new profile. Everything else starts blank.
@@ -107,7 +157,7 @@ extension ApplicationServices {
         ? "Cross-space access is on: use profile.search for read-only lookups in \(others.joined(separator: ", ")). Never copy another space's data into this one unless the user asks."
         : "Cross-space access is off by default. You cannot see \(others.joined(separator: ", ")). If a request needs them, tell the user they can turn on \"Let agents look into my other spaces\" in Space settings; then use profile.search."
       parts.append(
-        "You are working in the user's \(current.name) space. Its memory, bots, chats and files are separate from their other spaces.\n\(access)"
+        "You are working in the user's \(current.name) space. Its memory, bots, chats and files are separate from their other spaces.\n\(access)\nWhen the user asks to go to another space, open it with profile.switch."
       )
     } else {
       parts.append("You are working in the user's \(current.name) space.")
@@ -129,6 +179,67 @@ extension ApplicationServices {
         guard let self else { throw ToolRegistryError.invalidInput("Otto unavailable") }
         return try await self.searchOtherProfiles(input)
       })
+    try await registry.register(
+      ProfileSwitchTool { [weak self] input in
+        guard let self else { throw ToolRegistryError.invalidInput("Otto unavailable") }
+        return try await self.switchProfile(input)
+      })
+  }
+
+  /// Brings a space to the front. Installed by the app, which owns the open spaces; nil in
+  /// tests and headless hosts, where `profile.switch` explains that it cannot switch.
+  public static var spaceSwitchHandler: (@MainActor (OttoProfile) async throws -> Void)?
+
+  /// Finds the space the caller named: exact name first, then a single loose match, so "fitness"
+  /// finds "Yourfitnesshommie" when nothing else fits.
+  static func matchProfile(_ name: String, in profiles: [OttoProfile]) -> OttoProfile? {
+    let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { return nil }
+    if let exact = profiles.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame }) {
+      return exact
+    }
+    func folded(_ text: String) -> String {
+      text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        .filter { $0.isLetter || $0.isNumber }
+    }
+    let wanted = folded(key)
+    guard !wanted.isEmpty else { return nil }
+    let loose = profiles.filter {
+      let have = folded($0.name)
+      return have.contains(wanted) || wanted.contains(have)
+    }
+    return loose.count == 1 ? loose[0] : nil
+  }
+
+  @MainActor
+  func switchProfile(_ input: ProfileSwitchInput) throws -> ProfileSwitchOutput {
+    guard let profiles, let current = currentProfile else {
+      throw ToolRegistryError.invalidInput("Spaces are unavailable in this window.")
+    }
+    let names = profiles.profiles.map(\.name).joined(separator: ", ")
+    guard let target = Self.matchProfile(input.profile, in: profiles.profiles) else {
+      throw ToolRegistryError.invalidInput("Unknown space. Use one of: \(names).")
+    }
+    if target.id == current.id {
+      return ProfileSwitchOutput(
+        profile: target.name, alreadyShowing: true, note: "\(target.name) is already open.")
+    }
+    guard let handler = Self.spaceSwitchHandler else {
+      throw ToolRegistryError.invalidInput("Otto cannot switch spaces from here.")
+    }
+    // Switching puts this space, and a voice session running this very call, in the
+    // background. Answer first, then switch, so the caller hears the result.
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(300))
+      do {
+        try await handler(target)
+      } catch {
+        self?.errorMessage = "Could not open \(target.name): \(error.localizedDescription)"
+      }
+    }
+    return ProfileSwitchOutput(
+      profile: target.name, alreadyShowing: false,
+      note: "Opening \(target.name) now. Its chats, bots and files will be on screen.")
   }
 
   @MainActor
@@ -140,9 +251,10 @@ extension ApplicationServices {
     let enabled = current?.crossProfileAccess ?? false
     return ProfileListOutput(
       profiles: entries, crossProfileAccess: enabled,
-      note: enabled
+      note: (enabled
         ? "Use profile.search for read-only lookups in other profiles."
         : Self.crossProfileOffMessage)
+        + " Use profile.switch to open another space when the user asks.")
   }
 
   @MainActor
