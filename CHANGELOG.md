@@ -6,6 +6,10 @@ lead with what they can now do, not how it was implemented.
 
 ## Unreleased
 
+### Improved
+
+- **Whiteboards are much easier to move around and build on.** The mouse wheel or a pinch zooms towards the pointer, two fingers move the board, and zoom, Fit and a map stay in the corner. Tools sit down the left side with names. Click a + beside a note to add one joined to it, or drag the + to join two things. Notes line up as you drag, resize from any corner and copy and paste, and big boards zoom smoothly. ⌘0 now shows a board at its actual size; press 1 to fit it all.
+
 ### Fixed
 
 - **Clean Mac builds type-check the chat workspace reliably.** Its existing layout, lifecycle handlers and presentations are compiled as smaller expressions.

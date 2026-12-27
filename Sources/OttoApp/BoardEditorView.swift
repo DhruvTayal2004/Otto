@@ -2,6 +2,7 @@ import AppKit
 import OttoModels
 import OttoServices
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What the pointer does on a whiteboard.
 enum BoardTool: String, CaseIterable, Identifiable {
@@ -27,7 +28,7 @@ enum BoardTool: String, CaseIterable, Identifiable {
   var help: String {
     switch self {
     case .select: "Select and move (V)"
-    case .hand: "Move around the board (H, or hold Space)"
+    case .hand: "Move around the board (H, or hold Space and drag)"
     case .note: "Sticky note (N)"
     case .text: "Text (T)"
     case .rectangle: "Rectangle (R)"
@@ -38,6 +39,24 @@ enum BoardTool: String, CaseIterable, Identifiable {
     case .ask: "Draw a box around part of the board and ask AI about it"
     }
   }
+
+  /// The word under its button.
+  var label: String {
+    switch self {
+    case .select: "Select"
+    case .hand: "Move"
+    case .note: "Note"
+    case .text: "Text"
+    case .rectangle: "Box"
+    case .ellipse: "Circle"
+    case .diamond: "Diamond"
+    case .frame: "Frame"
+    case .arrow: "Arrow"
+    case .ask: "Ask AI"
+    }
+  }
+
+  var isShape: Bool { self == .rectangle || self == .ellipse || self == .diamond }
 
   /// The kind of item this tool makes, if it makes one by clicking or dragging on the board.
   var makes: (kind: BoardItem.Kind, shape: BoardItem.Shape?)? {
@@ -76,18 +95,41 @@ final class BoardModel: ObservableObject {
   @Published var tool: BoardTool = .select
   @Published var editingID: String?
   @Published var draft = ""
-  /// Screen point = board point × scale + offset.
-  @Published var scale: CGFloat = 1
-  @Published var offset: CGSize = CGSize(width: 80, height: 80)
+  /// The colour the next sticky note gets: the last one the person chose.
+  @Published var noteTint: BoardItem.Tint = .yellow
+  /// The shape the Shape button makes: the last one the person chose.
+  @Published var lastShape: BoardTool = .rectangle
+  /// Where the person is looking. Its own object, so moving around never redraws the items.
+  let camera = BoardCameraStore()
+  /// The zoom the items were last laid out at. It catches up once a zoom comes to rest.
+  @Published private(set) var renderScale: CGFloat = 1
+  /// True until the person moves the camera, so the board stays fitted while its pane settles.
+  private(set) var staysFitted = true
+  var reduceMotion = false
+  private var settling: Task<Void, Never>?
   @Published private(set) var canUndo = false
   @Published private(set) var canRedo = false
   @Published var saveError: String?
-  var viewSize: CGSize = .zero
+  var viewSize: CGSize = .zero {
+    didSet {
+      guard viewSize != oldValue else { return }
+      if staysFitted || oldValue == .zero {
+        look(at: fittedCamera)
+      } else {
+        // Keep the middle in the middle when a side panel opens or closes.
+        look(
+          at: camera.value.panned(
+            by: CGSize(
+              width: (viewSize.width - oldValue.width) / 2,
+              height: (viewSize.height - oldValue.height) / 2)))
+      }
+    }
+  }
   var save: ((Whiteboard) throws -> Void)?
   private var undoStack: [Whiteboard] = []
   private var redoStack: [Whiteboard] = []
 
-  static let scaleRange: ClosedRange<CGFloat> = 0.15...3
+  var scale: CGFloat { camera.value.scale }
 
   // MARK: Changes
 
@@ -156,67 +198,75 @@ final class BoardModel: ObservableObject {
 
   // MARK: Camera
 
-  func boardPoint(_ screen: CGPoint) -> CGPoint {
-    CGPoint(x: (screen.x - offset.width) / scale, y: (screen.y - offset.height) / scale)
+  func boardPoint(_ screen: CGPoint) -> CGPoint { camera.value.boardPoint(screen) }
+
+  func boardRect(_ screen: CGRect) -> CGRect { camera.value.boardRect(screen) }
+
+  /// The part of the board on screen, in board points.
+  var visibleArea: CGRect { boardRect(CGRect(origin: .zero, size: viewSize)) }
+
+  /// Moves the camera. The items are only laid out again once it rests at a new zoom.
+  private func look(at next: BoardCamera, animated: Bool = false) {
+    guard next != camera.value else { return }
+    if animated, !reduceMotion {
+      withAnimation(.easeOut(duration: 0.22)) { camera.value = next }
+    } else {
+      camera.value = next
+    }
+    settling?.cancel()
+    guard next.scale != renderScale else { return }
+    settling = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(animated ? 260 : 140))
+      guard !Task.isCancelled, let self else { return }
+      self.renderScale = self.camera.value.scale
+    }
   }
 
-  func screenRect(_ rect: CGRect) -> CGRect {
-    CGRect(
-      x: rect.minX * scale + offset.width, y: rect.minY * scale + offset.height,
-      width: rect.width * scale, height: rect.height * scale)
-  }
-
-  func boardRect(_ screen: CGRect) -> CGRect {
-    let origin = boardPoint(screen.origin)
-    return CGRect(
-      x: origin.x, y: origin.y, width: screen.width / scale, height: screen.height / scale)
-  }
-
-  func pan(by delta: CGSize) {
-    offset = CGSize(width: offset.width + delta.width, height: offset.height + delta.height)
+  func pan(by delta: CGSize, animated: Bool = false) {
+    staysFitted = false
+    look(at: camera.value.panned(by: delta), animated: animated)
   }
 
   /// Zooms keeping the board point under `anchor` (a screen point) where it is.
-  func zoom(to target: CGFloat, around anchor: CGPoint? = nil) {
-    let next = min(max(target, Self.scaleRange.lowerBound), Self.scaleRange.upperBound)
+  func zoom(to target: CGFloat, around anchor: CGPoint? = nil, animated: Bool = false) {
+    staysFitted = false
     let anchor = anchor ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
-    let fixed = boardPoint(anchor)
-    scale = next
-    offset = CGSize(width: anchor.x - fixed.x * next, height: anchor.y - fixed.y * next)
+    look(at: camera.value.zoomed(to: target, around: anchor), animated: animated)
+  }
+
+  func handle(_ scroll: BoardScroll, at point: CGPoint) {
+    switch scroll {
+    case .pan(let delta): pan(by: delta)
+    case .zoom(let factor): zoom(to: scale * factor, around: point)
+    }
+  }
+
+  func centre(on point: CGPoint) {
+    staysFitted = false
+    look(at: camera.value.centred(on: point, in: viewSize))
+  }
+
+  private var fittedCamera: BoardCamera {
+    guard let bounds = board.bounds, viewSize.width > 80, viewSize.height > 80 else {
+      return .start
+    }
+    return .fitting(bounds, in: viewSize)
   }
 
   /// Shows the whole board, never enlarging past actual size.
-  func fit() {
-    guard let bounds = board.bounds, viewSize.width > 80, viewSize.height > 80 else {
-      scale = 1
-      offset = CGSize(width: 80, height: 80)
-      return
-    }
-    let margin: CGFloat = 56
-    let fitted = min(
-      (viewSize.width - margin * 2) / max(bounds.width, 1),
-      (viewSize.height - margin * 2) / max(bounds.height, 1))
-    scale = min(max(fitted, Self.scaleRange.lowerBound), 1)
-    offset = CGSize(
-      width: (viewSize.width - bounds.width * scale) / 2 - bounds.minX * scale,
-      height: (viewSize.height - bounds.height * scale) / 2 - bounds.minY * scale)
+  func fit(animated: Bool = false) {
+    staysFitted = true
+    look(at: fittedCamera, animated: animated)
+  }
+
+  /// Fills the view with some items, or everything when nothing is chosen.
+  func zoom(toItems ids: Set<String>) {
+    guard let bounds = board.bounds(of: ids) else { return fit(animated: true) }
+    staysFitted = false
+    look(at: .fitting(bounds, in: viewSize, upTo: 2), animated: true)
   }
 
   // MARK: Items
-
-  /// What moves when the selection is dragged: the selection, plus whatever sits in a
-  /// selected frame.
-  func carried(by ids: Set<String>) -> Set<String> {
-    var all = ids
-    let frames = Set(ids.filter { board.item($0)?.kind == .frame })
-    guard !frames.isEmpty else { return all }
-    for item in board.items {
-      if let frame = board.frame(containing: item), frames.contains(frame.id) {
-        all.insert(item.id)
-      }
-    }
-    return all
-  }
 
   /// The topmost thing under a board point, for joining arrows. Frames only when nothing
   /// else is there.
@@ -269,7 +319,12 @@ final class BoardModel: ObservableObject {
       if text.isEmpty, board.items[index].kind == .text {
         board.remove([id])
       } else {
+        // Only words that changed make room for themselves; opening and closing changes nothing.
+        guard board.items[index].text != text else { return }
         board.items[index].text = text
+        let size = BoardTextFit.size(for: board.items[index])
+        board.items[index].w = size.width
+        board.items[index].h = size.height
       }
     }
     selection = selection.filter { board.item($0) != nil }
@@ -282,40 +337,65 @@ final class BoardModel: ObservableObject {
     selection = []
   }
 
-  func duplicateSelection() {
-    let chosen = board.items.filter { selection.contains($0.id) }
-    guard !chosen.isEmpty else { return }
+  /// Copies the selection beside itself, or right on top of itself for an Option-drag.
+  func duplicateSelection(shift: CGSize = CGSize(width: 24, height: 24)) {
+    let chosen = board.items.filter { board.carried(by: selection).contains($0.id) }
+    paste(chosen, shift: shift)
+  }
+
+  func paste(_ items: [BoardItem], shift: CGSize) {
+    guard !items.isEmpty else { return }
     var fresh: Set<String> = []
-    mutate { board in
-      var renamed: [String: String] = [:]
-      for item in chosen where item.kind != .arrow {
-        var copy = item
-        copy.id = board.issueID()
-        copy.x += 24
-        copy.y += 24
-        renamed[item.id] = copy.id
-        board.items.append(copy)
-        fresh.insert(copy.id)
-      }
-      // An arrow comes along only when both things it joins were copied too.
-      for arrow in chosen where arrow.kind == .arrow {
-        var copy = arrow
-        if let from = arrow.from {
-          guard let mapped = renamed[from] else { continue }
-          copy.from = mapped
-        }
-        if let to = arrow.to {
-          guard let mapped = renamed[to] else { continue }
-          copy.to = mapped
-        }
-        copy.id = board.issueID()
-        copy.x += 24
-        copy.y += 24
-        board.items.append(copy)
-        fresh.insert(copy.id)
-      }
-    }
+    mutate { fresh = $0.paste(items, shift: shift) }
     if !fresh.isEmpty { selection = fresh }
+  }
+
+  /// Puts a ready-made layout on the board, beside anything already there, and shows it.
+  func insert(_ template: BoardTemplate) {
+    let start = board.items.isEmpty ? .zero : board.nextFreeOrigin
+    paste(template.board.items, shift: CGSize(width: start.x, height: start.y))
+    let added = selection
+    selection = []
+    zoom(toItems: added)
+  }
+
+  /// Adds another of the same kind joined by an arrow: beside the item, or where it was dropped.
+  func branch(from id: String, side: BoardSide, at centre: CGPoint? = nil) -> String? {
+    guard let source = board.item(id), source.kind != .arrow, source.kind != .frame else {
+      return nil
+    }
+    var fresh: String?
+    mutate { board in
+      guard board.items.count + 2 <= Whiteboard.itemLimit else { return }
+      var spot = board.freeSpot(beside: source, side: side)
+      if let centre {
+        spot.origin = CGPoint(
+          x: (centre.x - source.w / 2).rounded(), y: (centre.y - source.h / 2).rounded())
+      }
+      let next = BoardItem(
+        id: board.issueID(), kind: source.kind, x: spot.minX, y: spot.minY, w: source.w,
+        h: source.h, tint: source.tint, shape: source.shape)
+      board.items.append(next)
+      board.items.append(
+        BoardItem(id: board.issueID(), kind: .arrow, from: source.id, to: next.id))
+      fresh = next.id
+    }
+    if let fresh { selection = [fresh] }
+    return fresh
+  }
+
+  /// The next sticky in a run: the same colour and size, just to the right.
+  func noteAfter(_ id: String) -> String? {
+    guard let source = board.item(id), source.kind == .note else { return nil }
+    let spot = board.freeSpot(beside: source, side: .right, gap: 20)
+    return add(
+      .note, rect: CGRect(origin: spot.origin, size: BoardItem.Kind.note.defaultSize),
+      tint: source.tint)
+  }
+
+  func align(_ alignment: BoardAlignment) {
+    let ids = selection
+    mutate { $0.align(ids, alignment) }
   }
 
   func recolour(_ ids: Set<String>, _ tint: BoardItem.Tint) {
@@ -355,22 +435,28 @@ struct BoardEditorView: View {
   var selected: BoardSelection?
   @Environment(\.ottoPalette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @StateObject private var model = BoardModel()
+  @StateObject var model = BoardModel()
   @State private var loaded = false
   @State private var loadError: String?
   /// How far the selection has been dragged so far, in board points.
   @State private var dragOffset: CGSize = .zero
   @State private var dragging: Set<String> = []
-  @State private var resizing: (id: String, size: CGSize)?
+  @State private var resizing: (id: String, rect: CGRect)?
+  /// The lines shown while a drag lines up with something.
+  @State private var guides: [BoardGuide] = []
   /// The box being drawn on the empty board, in screen points.
   @State private var marquee: CGRect?
   /// An arrow being drawn: where it starts (an item or a board point) and where the pointer is.
-  @State private var arrowDraft: (from: String?, start: CGPoint, end: CGPoint)?
+  /// `side` is set when it was pulled out of an item's edge, which makes a new item if it ends
+  /// on empty board.
+  @State private var arrowDraft: (from: String?, start: CGPoint, end: CGPoint, side: BoardSide?)?
   @State private var panStart: CGSize?
+  @AppStorage("board.minimap") private var showsMinimap = false
   @State private var spaceHeld = false
   @State private var lastTap: (id: String?, at: Date) = (nil, .distantPast)
   @FocusState private var boardFocused: Bool
-  @FocusState private var textFocused: Bool
+  /// The item whose words have the keyboard.
+  @FocusState private var textFocus: String?
 
   private var touched: Set<String> { office.agentTouched[file.path] ?? [] }
 
@@ -381,8 +467,9 @@ struct BoardEditorView: View {
       GeometryReader { geometry in
         surface
           .onAppear {
-            model.viewSize = geometry.size
+            model.reduceMotion = reduceMotion
             load()
+            model.viewSize = geometry.size
           }
           .onChange(of: geometry.size) { _, size in model.viewSize = size }
       }
@@ -393,13 +480,20 @@ struct BoardEditorView: View {
     // for frames, arrows and the dot grid to read, as the sheet and document editors have.
     .background(palette.surface.opacity(0.92))
     .onChange(of: office.revisions[file.path]) { _, _ in reloadFromDisk() }
-    .onChange(of: textFocused) { _, focused in
-      if !focused { model.commitEditing() }
+    .onChange(of: textFocus) { left, _ in
+      // Only the item that lost the keyboard is finished: the next one may already be open.
+      if let left, left == model.editingID { model.commitEditing() }
     }
     .onDisappear {
       model.commitEditing()
       selected?.quote = nil
     }
+    .onChange(of: reduceMotion) { _, reduced in model.reduceMotion = reduced }
+    .onChange(of: boardFocused) { _, focused in
+      // The key-up for Space goes elsewhere once the board loses focus.
+      if !focused { spaceHeld = false }
+    }
+    .onChange(of: model.tool) { _, _ in model.camera.pointer = nil }
     .onChange(of: model.selection) { _, _ in shareSelection() }
     .onChange(of: model.board) { _, _ in shareSelection() }
     #if DEBUG
@@ -442,11 +536,13 @@ struct BoardEditorView: View {
 
   private var toolbar: some View {
     HStack(spacing: 6) {
-      HStack(spacing: 2) {
-        ForEach(BoardTool.allCases.filter { $0 != .ask }) { tool in toolButton(tool) }
+      iconButton("arrow.uturn.backward", help: "Undo (⌘Z)", enabled: model.canUndo) {
+        model.undo()
       }
-      .padding(3)
-      .background(palette.paper.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+      iconButton("arrow.uturn.forward", help: "Redo (⇧⌘Z)", enabled: model.canRedo) {
+        model.redo()
+      }
+      Divider().frame(height: 18).overlay(palette.paper.opacity(0.1)).padding(.horizontal, 4)
       Button {
         model.tool = model.tool == .ask ? .select : .ask
       } label: {
@@ -462,12 +558,6 @@ struct BoardEditorView: View {
       .buttonStyle(.plain)
       .help(BoardTool.ask.help)
       .accessibilityIdentifier("board.tool.ask")
-      if !model.selection.isEmpty {
-        Divider().frame(height: 18).overlay(palette.paper.opacity(0.1)).padding(.horizontal, 4)
-        swatches
-        iconButton("square.on.square", help: "Duplicate (⌘D)") { model.duplicateSelection() }
-        iconButton("trash", help: "Delete") { model.deleteSelection() }
-      }
       Spacer(minLength: 8)
       freshControl
       if !touched.isEmpty {
@@ -475,12 +565,6 @@ struct BoardEditorView: View {
           .buttonStyle(.plain)
           .font(.ottoDisplay(11))
           .foregroundStyle(palette.signal)
-      }
-      iconButton("arrow.uturn.backward", help: "Undo (⌘Z)", enabled: model.canUndo) {
-        model.undo()
-      }
-      iconButton("arrow.uturn.forward", help: "Redo (⇧⌘Z)", enabled: model.canRedo) {
-        model.redo()
       }
     }
     .padding(.horizontal, 12)
@@ -531,24 +615,6 @@ struct BoardEditorView: View {
     }
   }
 
-  private func toolButton(_ tool: BoardTool) -> some View {
-    let active = model.tool == tool
-    return Button {
-      model.tool = tool
-    } label: {
-      Image(systemName: tool.symbol)
-        .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(active ? palette.ink : palette.paper.opacity(0.82))
-        .frame(width: 30, height: 26)
-        .background(active ? palette.signal : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .help(tool.help)
-    .accessibilityLabel(tool.help)
-    .accessibilityIdentifier("board.tool.\(tool.rawValue)")
-  }
-
   private func iconButton(
     _ symbol: String, help: String, enabled: Bool = true, action: @escaping () -> Void
   ) -> some View {
@@ -565,25 +631,6 @@ struct BoardEditorView: View {
     .accessibilityLabel(help)
   }
 
-  private var swatches: some View {
-    HStack(spacing: 5) {
-      ForEach(BoardItem.Tint.allCases, id: \.self) { tint in
-        Button {
-          model.recolour(model.selection, tint)
-        } label: {
-          Circle().fill(tint.paper)
-            .frame(width: 15, height: 15)
-            .overlay(Circle().strokeBorder(palette.paper.opacity(0.25), lineWidth: 0.5))
-            .frame(width: 20, height: 26)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(tint.rawValue.capitalized)
-        .accessibilityLabel("Colour \(tint.rawValue)")
-      }
-    }
-  }
-
   private var statusBar: some View {
     HStack(spacing: 14) {
       Text("\(model.board.items.count) ITEM\(model.board.items.count == 1 ? "" : "S")")
@@ -592,9 +639,7 @@ struct BoardEditorView: View {
         Text(message).foregroundStyle(palette.red)
       }
       Spacer()
-      Text(
-        "DOUBLE-CLICK FOR A NOTE · SCROLL TO MOVE · ⌘ SCROLL OR PINCH TO ZOOM · RIGHT-CLICK TO ASK AI"
-      )
+      Text(hint)
     }
     .font(.ottoMicro).tracking(1.4)
     .foregroundStyle(palette.muted)
@@ -607,30 +652,67 @@ struct BoardEditorView: View {
 
   private var panning: Bool { model.tool == .hand || spaceHeld }
 
+  /// One thing worth knowing right now, instead of a list of everything.
+  private var hint: String {
+    if model.editingID != nil {
+      let note = model.editingID.flatMap(model.board.item)?.kind == .note
+      return "RETURN WHEN DONE" + (note ? " · TAB FOR ANOTHER NOTE" : "")
+    }
+    switch model.tool {
+    case .hand: return "DRAG TO MOVE AROUND"
+    case .arrow: return "DRAG FROM ONE THING TO ANOTHER"
+    case .ask: return "DRAG A BOX AROUND WHAT TO ASK ABOUT"
+    case .note, .text: return "CLICK TO PLACE IT · ESC TO STOP"
+    case .rectangle, .ellipse, .diamond, .frame: return "CLICK, OR DRAG TO SET ITS SIZE"
+    case .select:
+      return model.selection.isEmpty
+        ? "DOUBLE-CLICK TO ADD A NOTE" : "DRAG A + TO JOIN · RIGHT-CLICK FOR MORE"
+    }
+  }
+
+  /// Placing something new works anywhere, even on top of what is already there.
+  private var itemsTakeClicks: Bool {
+    !panning && (model.tool == .select || model.tool == .arrow)
+  }
+
+  private var pointerStyle: PointerStyle? {
+    if panning { return panStart == nil ? .grabIdle : .grabActive }
+    return model.tool == .select ? nil : .rectSelection
+  }
+
   private var surface: some View {
-    ZStack(alignment: .topLeading) {
-      BoardDots(scale: model.scale, offset: model.offset, colour: palette.paper.opacity(0.11))
+    let live = liveBoard
+    return ZStack(alignment: .topLeading) {
+      BoardCameraReader(store: model.camera) { camera in
+        BoardDots(
+          scale: camera.scale, offset: camera.offset, colour: palette.paper.opacity(0.11))
+      }
       Color.clear
         .contentShape(Rectangle())
+        .pointerStyle(pointerStyle)
         .gesture(backgroundDrag)
         .onTapGesture { location in backgroundTap(location) }
         .contextMenu { backgroundMenu }
-      Group {
-        ForEach(model.board.items.filter { $0.kind == .frame }) { item in itemView(item) }
-        ForEach(model.board.items.filter { $0.kind == .arrow }) { item in arrowView(item) }
-        ForEach(model.board.items.filter { $0.kind != .frame && $0.kind != .arrow }) { item in
-          itemView(item)
+      BoardWorld(
+        store: model.camera, renderScale: model.renderScale,
+        content: ZStack(alignment: .topLeading) {
+          ForEach(model.board.items.filter { $0.kind == .frame }) { item in itemView(item) }
+          ForEach(live.items.filter { $0.kind == .arrow }) { item in arrowView(item, on: live) }
+          ForEach(model.board.items.filter { $0.kind != .frame && $0.kind != .arrow }) { item in
+            itemView(item)
+          }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      )
+      .allowsHitTesting(itemsTakeClicks)
+      if let makes = model.tool.makes {
+        BoardPlacementPreview(
+          store: model.camera,
+          item: BoardItem(
+            id: "preview", kind: makes.kind, tint: makes.kind == .note ? model.noteTint : nil,
+            shape: makes.shape), palette: palette)
       }
-      .allowsHitTesting(!panning && model.tool != .ask)
-      if let arrowDraft {
-        BoardArrowShape(
-          start: screenPoint(arrowDraft.start), end: screenPoint(arrowDraft.end),
-          head: 9 * headScale
-        )
-        .stroke(palette.signal, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        .allowsHitTesting(false)
-      }
+      BoardCameraReader(store: model.camera) { camera in chrome(camera, on: live) }
       if let marquee {
         RoundedRectangle(cornerRadius: 3)
           .fill(palette.signal.opacity(model.tool == .ask ? 0.10 : 0.07))
@@ -644,39 +726,263 @@ struct BoardEditorView: View {
           .allowsHitTesting(false)
       }
       if model.board.items.isEmpty { emptyHint }
-      zoomControls
+      BoardToolRail(model: model, palette: palette, place: place, focus: { boardFocused = true })
+        .frame(maxHeight: .infinity, alignment: .center)
+        .padding(.leading, 14)
+      VStack(alignment: .trailing, spacing: 8) {
+        if showsMinimap {
+          BoardMinimap(
+            store: model.camera, board: live, viewSize: model.viewSize, palette: palette,
+            move: { model.centre(on: $0) })
+        }
+        BoardZoomBar(
+          model: model, camera: model.camera, showsMinimap: $showsMinimap, palette: palette)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
     .coordinateSpace(name: "board")
     .clipped()
     .background(palette.ink.opacity(0.10))
     .background(
       BoardScrollCatcher(
-        onScroll: { delta in model.pan(by: delta) },
-        onZoom: { factor, anchor in model.zoom(to: model.scale * factor, around: anchor) })
+        onScroll: { scroll, point in model.handle(scroll, at: point) },
+        onSmartZoom: { point in
+          if model.scale < 0.95 {
+            model.zoom(to: 1, around: point, animated: true)
+          } else {
+            model.fit(animated: true)
+          }
+        })
     )
+    .onContinuousHover(coordinateSpace: .named("board")) { phase in
+      guard model.tool.makes != nil else { return }
+      if case .active(let point) = phase, marquee == nil {
+        model.camera.pointer = point
+      } else {
+        model.camera.pointer = nil
+      }
+    }
     .focusable()
     .focusEffectDisabled()
     .focused($boardFocused)
     .onKeyPress(phases: [.down, .up, .repeat]) { press in handleKey(press) }
+    .onCopyCommand { copySelection() }
+    .onCutCommand {
+      let copied = copySelection()
+      model.deleteSelection()
+      return copied
+    }
+    .onPasteCommand(of: [.plainText]) { _ in pasteFromClipboard() }
   }
 
-  private var headScale: CGFloat { min(max(model.scale, 0.6), 1.6) }
+  /// Drops something from the tool rail at a point on screen.
+  private func place(_ tool: BoardTool, at point: CGPoint) {
+    guard let makes = tool.makes else { return }
+    model.commitEditing()
+    let id = model.add(
+      makes.kind, shape: makes.shape, centredAt: model.boardPoint(point),
+      tint: makes.kind == .note ? model.noteTint : nil)
+    model.tool = .select
+    beginEditingNew(id)
+  }
 
-  private func screenPoint(_ point: CGPoint) -> CGPoint {
-    CGPoint(
-      x: point.x * model.scale + model.offset.width,
-      y: point.y * model.scale + model.offset.height)
+  // MARK: Clipboard
+
+  private func copySelection() -> [NSItemProvider] {
+    let ids = model.board.carried(by: model.selection)
+    let items = model.board.items.filter { ids.contains($0.id) }
+    guard !items.isEmpty else { return [] }
+    let text = items.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
+    // An empty clipboard cannot be pasted, so wordless items still say something.
+    let words = text.isEmpty ? "\(items.count) whiteboard items" : text
+    BoardClipboard.keep(items, words: words)
+    return [NSItemProvider(object: words as NSString)]
+  }
+
+  private func pasteFromClipboard() {
+    let words = NSPasteboard.general.string(forType: .string) ?? ""
+    let centre = CGPoint(x: model.visibleArea.midX, y: model.visibleArea.midY)
+    if let items = BoardClipboard.items(matching: words) {
+      let box = Whiteboard(items: items).bounds ?? .zero
+      // Beside the original when it is in view, otherwise in the middle of what is.
+      let near = model.visibleArea.intersects(box)
+      model.paste(
+        items,
+        shift: near
+          ? CGSize(width: 24, height: 24)
+          : CGSize(
+            width: (centre.x - box.midX).rounded(), height: (centre.y - box.midY).rounded()))
+      return
+    }
+    let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    let id = model.add(.note, centredAt: centre, tint: model.noteTint)
+    model.beginEditing(id)
+    model.draft = String(text.prefix(2_000))
+    model.commitEditing()
+  }
+
+  // MARK: Selection controls
+
+  /// What floats over the items and keeps its size at any zoom: alignment lines, the arrow being
+  /// drawn, corner handles, join buttons and the selection bar.
+  @ViewBuilder private func chrome(_ camera: BoardCamera, on live: Whiteboard) -> some View {
+    ForEach(Array(guides.enumerated()), id: \.offset) { _, guide in
+      Path { path in
+        let vertical = guide.axis == .vertical
+        path.move(
+          to: camera.screenPoint(
+            CGPoint(
+              x: vertical ? guide.position : guide.start, y: vertical ? guide.start : guide.position
+            )))
+        path.addLine(
+          to: camera.screenPoint(
+            CGPoint(
+              x: vertical ? guide.position : guide.end, y: vertical ? guide.end : guide.position)))
+      }
+      .stroke(palette.cyan, lineWidth: 1)
+      .allowsHitTesting(false)
+    }
+    if let arrowDraft {
+      if let target = model.item(at: arrowDraft.end, excluding: arrowDraft.from) {
+        let rect = camera.screenRect(target.rect).insetBy(dx: -5, dy: -5)
+        RoundedRectangle(cornerRadius: 8).strokeBorder(palette.signal, lineWidth: 2)
+          .frame(width: rect.width, height: rect.height)
+          .position(x: rect.midX, y: rect.midY)
+          .allowsHitTesting(false)
+      }
+      BoardArrowShape(
+        start: camera.screenPoint(arrowDraft.start), end: camera.screenPoint(arrowDraft.end),
+        head: 10
+      )
+      .stroke(palette.signal, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+      .allowsHitTesting(false)
+    }
+    if model.tool == .select, !panning, model.editingID == nil, dragging.isEmpty, marquee == nil,
+      arrowDraft == nil, let box = live.bounds(of: model.selection)
+    {
+      let rect = camera.screenRect(box)
+      if model.selection.count == 1, let item = model.selection.first.flatMap(live.item),
+        item.kind != .arrow
+      {
+        if item.kind != .frame, resizing == nil {
+          ForEach(BoardSide.allCases, id: \.self) { side in joinButton(item, side, rect) }
+        }
+        ForEach(BoardCorner.allCases, id: \.self) { corner in
+          resizeHandle(item.id, corner, rect)
+        }
+      }
+      if resizing == nil {
+        BoardSelectionBar(
+          model: model, palette: palette, rect: rect,
+          edit: { id in
+            model.beginEditing(id)
+            focusText()
+          },
+          setStatus: { setStatus(model.selection, $0) },
+          askAI: {
+            let items = model.board.items.filter { model.selection.contains($0.id) }
+            ask(OfficeAsk(quote: quote(for: items)))
+          },
+          more: AnyView(
+            Group {
+              if let item = model.board.items.first(where: { model.selection.contains($0.id) }) {
+                itemMenu(item)
+              }
+            }))
+      }
+    }
+  }
+
+  private func joinButton(_ item: BoardItem, _ side: BoardSide, _ rect: CGRect) -> some View {
+    let middle = side.middle(of: rect)
+    return BoardJoinButton(palette: palette)
+      .onTapGesture {
+        if let id = model.branch(from: item.id, side: side) { beginEditingNew(id) }
+      }
+      .gesture(
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("board"))
+          .onChanged { value in
+            arrowDraft = (
+              item.id, side.middle(of: item.rect), model.boardPoint(value.location), side
+            )
+          }
+          .onEnded { value in finishArrow(at: model.boardPoint(value.location)) }
+      )
+      .help("Click to add another joined to this one, or drag to join it to something")
+      .accessibilityLabel("Add or join on the \(side.rawValue)")
+      .accessibilityIdentifier("board.join.\(side.rawValue)")
+      .position(
+        x: middle.x + side.direction.width * 24, y: middle.y + side.direction.height * 24)
+  }
+
+  private func resizeHandle(_ id: String, _ corner: BoardCorner, _ rect: CGRect) -> some View {
+    let point = corner.point(of: rect)
+    let slanted: FrameResizePosition =
+      switch corner {
+      case .topLeft: .topLeading
+      case .topRight: .topTrailing
+      case .bottomLeft: .bottomLeading
+      case .bottomRight: .bottomTrailing
+      }
+    return RoundedRectangle(cornerRadius: 2.5).fill(palette.paper)
+      .frame(width: 9, height: 9)
+      .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(palette.signal, lineWidth: 1.5))
+      .frame(width: 22, height: 22)
+      .contentShape(Rectangle())
+      .pointerStyle(.frameResize(position: slanted))
+      .gesture(
+        DragGesture(minimumDistance: 1, coordinateSpace: .named("board"))
+          .onChanged { value in
+            guard let item = model.board.item(id) else { return }
+            resizing = (
+              id,
+              corner.resizing(
+                item.rect,
+                by: CGSize(
+                  width: value.translation.width / model.scale,
+                  height: value.translation.height / model.scale), minimum: item.minimumSize)
+            )
+          }
+          .onEnded { _ in
+            guard let rect = resizing?.rect else { return }
+            resizing = nil
+            model.mutate { board in
+              guard let index = board.index(of: id) else { return }
+              board.items[index].x = rect.minX.rounded()
+              board.items[index].y = rect.minY.rounded()
+              board.items[index].w = rect.width.rounded()
+              board.items[index].h = rect.height.rounded()
+            }
+          }
+      )
+      .help("Drag to resize")
+      .accessibilityIdentifier("board.resize.\(corner.rawValue)")
+      .position(point)
   }
 
   private var emptyHint: some View {
     VStack(spacing: 8) {
-      Image(systemName: "scribble.variable").font(.system(size: 26))
-        .foregroundStyle(palette.signal)
-        .allowsHitTesting(false)
+      Button {
+        place(.note, at: CGPoint(x: model.viewSize.width / 2, y: model.viewSize.height / 2))
+      } label: {
+        VStack(spacing: 8) {
+          Image(systemName: "plus").font(.system(size: 24, weight: .medium))
+          Text("Add a note").font(.ottoDisplay(13).weight(.semibold))
+        }
+        .foregroundStyle(Color(red: 0.11, green: 0.11, blue: 0.10))
+        .frame(width: 150, height: 104)
+        .background(model.noteTint.paper, in: RoundedRectangle(cornerRadius: 6))
+        .shadow(color: .black.opacity(0.22), radius: 10, y: 5)
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("board.first-note")
+      .padding(.bottom, 8)
       Text("An empty board").font(.ottoDisplay(16).weight(.semibold))
         .allowsHitTesting(false)
       Text(
-        "Double-click anywhere for a sticky note, start from a layout, or ask AI in the side panel to plan it for you."
+        "Double-click anywhere to add a note, pick a tool on the left, start from a layout, or ask AI in the side panel to plan it for you."
       )
       .font(.ottoDisplay(12.5)).foregroundStyle(palette.muted)
       .multilineTextAlignment(.center)
@@ -685,12 +991,7 @@ struct BoardEditorView: View {
       HStack(spacing: 6) {
         ForEach(BoardTemplate.allCases) { template in
           Button {
-            model.mutate { board in
-              let start = template.board
-              board.items = start.items
-              board.counter = max(board.counter, start.counter)
-            }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { model.fit() }
+            model.insert(template)
           } label: {
             Label(template.title, systemImage: template.symbol)
               .font(.ottoDisplay(12))
@@ -707,35 +1008,9 @@ struct BoardEditorView: View {
       }
       .padding(.top, 8)
     }
+    // Clear of the tool rail on a narrow pane.
+    .padding(.horizontal, 92)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  private var zoomControls: some View {
-    HStack(spacing: 2) {
-      iconButton("minus", help: "Zoom out") { model.zoom(to: model.scale / 1.25) }
-      Button {
-        model.zoom(to: 1)
-      } label: {
-        Text("\(Int((model.scale * 100).rounded()))%")
-          .font(.ottoMono(10.5, weight: .medium))
-          .monospacedDigit()
-          .frame(width: 44, height: 26)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .foregroundStyle(palette.paper.opacity(0.82))
-      .help("Actual size")
-      iconButton("plus", help: "Zoom in") { model.zoom(to: model.scale * 1.25) }
-      iconButton("arrow.up.left.and.arrow.down.right", help: "Fit the whole board") {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { model.fit() }
-      }
-    }
-    .padding(3)
-    .background(palette.raised.opacity(0.94), in: RoundedRectangle(cornerRadius: 9))
-    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(palette.paper.opacity(0.1)))
-    .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
-    .padding(14)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
   }
 
   // MARK: Items
@@ -748,13 +1023,21 @@ struct BoardEditorView: View {
       rect.origin.x += dragOffset.width
       rect.origin.y += dragOffset.height
     }
-    if let resizing, resizing.id == item.id { rect.size = resizing.size }
+    // A note grows as it is typed in, so the words never run out of paper.
+    if model.editingID == item.id {
+      var typed = item
+      typed.text = model.draft
+      rect.size = BoardTextFit.size(for: typed)
+    }
+    if let resizing, resizing.id == item.id { rect = resizing.rect }
     return rect
   }
 
   /// The board as it looks mid-drag, so arrows follow the things they join.
   private var liveBoard: Whiteboard {
-    guard !dragging.isEmpty || resizing != nil else { return model.board }
+    guard !dragging.isEmpty || resizing != nil || model.editingID != nil else {
+      return model.board
+    }
     var board = model.board
     for index in board.items.indices {
       let rect = liveRect(board.items[index])
@@ -766,41 +1049,53 @@ struct BoardEditorView: View {
     return board
   }
 
+  /// An item's place in the drawn board, which `BoardWorld` then moves and zooms.
+  private func drawnRect(_ rect: CGRect) -> CGRect {
+    let scale = model.renderScale
+    return CGRect(
+      x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale,
+      height: rect.height * scale)
+  }
+
   private func itemView(_ item: BoardItem) -> some View {
-    let rect = model.screenRect(liveRect(item))
+    let scale = model.renderScale
+    let rect = drawnRect(liveRect(item))
     let selected = model.selection.contains(item.id)
     let editing = model.editingID == item.id
     return BoardItemBody(
-      item: item, scale: model.scale, palette: palette, selected: selected,
+      item: item, scale: scale, palette: palette, selected: selected,
       touched: touched.contains(item.id),
       editor: editing
         ? AnyView(
           TextField("", text: $model.draft, axis: .vertical)
             .textFieldStyle(.plain)
-            .focused($textFocused)
+            .focused($textFocus, equals: item.id)
             .onSubmit { model.commitEditing() }
+            .onKeyPress(.tab) {
+              guard let next = model.editingID.flatMap(noteAfter) else { return .ignored }
+              beginEditingNew(next)
+              return .handled
+            }
             .onKeyPress(.escape) {
               model.commitEditing()
               return .handled
             }) : nil
     )
+    .equatable()
     .frame(width: rect.width, height: rect.height)
-    .contentShape(BoardHitShape(kind: item.kind, shape: item.shape, scale: model.scale))
+    .contentShape(BoardHitShape(kind: item.kind, shape: item.shape, scale: scale))
     .overlay(alignment: .bottomLeading) {
       if let chip = chip(for: item), !editing {
         Button {
           if let task = item.task { openAgent(task.agentID) }
         } label: {
-          BoardStatusChip(label: chip.label, tone: chip.tone, scale: model.scale, palette: palette)
+          BoardStatusChip(label: chip.label, tone: chip.tone, scale: scale, palette: palette)
         }
         .buttonStyle(.plain)
-        .padding(8 * model.scale)
+        .padding(8 * scale)
         .allowsHitTesting(item.task != nil)
         .help(item.task == nil ? "" : "Open \(item.task?.assignee ?? "")’s session")
       }
-    }
-    .overlay(alignment: .bottomTrailing) {
-      if selected, model.selection.count == 1, !editing { resizeHandle(item) }
     }
     .position(x: rect.midX, y: rect.midY)
     .gesture(itemDrag(item))
@@ -811,6 +1106,12 @@ struct BoardEditorView: View {
       "\(item.kind.rawValue.capitalized)\(item.text.isEmpty ? "" : ": \(item.text)")"
     )
     .accessibilityIdentifier("board.item.\(item.id)")
+  }
+
+  /// Finishes a note and starts the next one beside it.
+  private func noteAfter(_ id: String) -> String? {
+    model.commitEditing()
+    return model.noteAfter(id)
   }
 
   /// The small label on an item: where its work stands, and who has it when it was handed
@@ -877,46 +1178,15 @@ struct BoardEditorView: View {
     }
   }
 
-  private func resizeHandle(_ item: BoardItem) -> some View {
-    Circle().fill(palette.signal)
-      .frame(width: 11, height: 11)
-      .overlay(Circle().strokeBorder(palette.ink.opacity(0.7), lineWidth: 1.5))
-      .frame(width: 26, height: 26)
-      .contentShape(Rectangle())
-      .offset(x: 10, y: 10)
-      .gesture(
-        DragGesture(minimumDistance: 1, coordinateSpace: .named("board"))
-          .onChanged { value in
-            let minimum = item.minimumSize
-            resizing = (
-              item.id,
-              CGSize(
-                width: max(minimum.width, item.w + value.translation.width / model.scale),
-                height: max(minimum.height, item.h + value.translation.height / model.scale))
-            )
-          }
-          .onEnded { _ in
-            guard let size = resizing?.size else { return }
-            resizing = nil
-            model.mutate { board in
-              guard let index = board.index(of: item.id) else { return }
-              board.items[index].w = size.width.rounded()
-              board.items[index].h = size.height.rounded()
-            }
-          }
-      )
-      .help("Drag to resize")
-  }
-
-  private func arrowView(_ arrow: BoardItem) -> some View {
-    let board = liveBoard
+  private func arrowView(_ arrow: BoardItem, on board: Whiteboard) -> some View {
+    let scale = model.renderScale
     let selected = model.selection.contains(arrow.id)
     let glow = touched.contains(arrow.id)
     return Group {
       if let ends = board.arrowEnds(arrow) {
-        let start = screenPoint(ends.start)
-        let end = screenPoint(ends.end)
-        let shape = BoardArrowShape(start: start, end: end, head: 9 * headScale)
+        let start = CGPoint(x: ends.start.x * scale, y: ends.start.y * scale)
+        let end = CGPoint(x: ends.end.x * scale, y: ends.end.y * scale)
+        let shape = BoardArrowShape(start: start, end: end, head: 9 * min(max(scale, 0.6), 1.6))
         ZStack {
           shape
             .stroke(
@@ -931,9 +1201,9 @@ struct BoardEditorView: View {
           if model.editingID == arrow.id {
             TextField("Label", text: $model.draft)
               .textFieldStyle(.plain)
-              .font(.ottoDisplay(max(9, 11.5 * model.scale)))
+              .font(.ottoDisplay(max(9, 11.5 * scale)))
               .multilineTextAlignment(.center)
-              .focused($textFocused)
+              .focused($textFocus, equals: arrow.id)
               .onSubmit { model.commitEditing() }
               .frame(width: 140)
               .padding(.horizontal, 6).padding(.vertical, 2)
@@ -941,7 +1211,7 @@ struct BoardEditorView: View {
               .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
           } else if !arrow.text.isEmpty {
             Text(arrow.text)
-              .font(.ottoDisplay(max(8, 11.5 * model.scale)))
+              .font(.ottoDisplay(max(8, 11.5 * scale)))
               .foregroundStyle(palette.paper.opacity(0.9))
               .lineLimit(1)
               .padding(.horizontal, 6).padding(.vertical, 2)
@@ -968,7 +1238,7 @@ struct BoardEditorView: View {
       return
     }
     if model.editingID != nil, model.editingID != item.id { model.commitEditing() }
-    if NSEvent.modifierFlags.contains(.shift) {
+    if !NSEvent.modifierFlags.isDisjoint(with: [.shift, .command]) {
       if model.selection.contains(item.id) {
         model.selection.remove(item.id)
       } else {
@@ -980,7 +1250,7 @@ struct BoardEditorView: View {
   }
 
   private func focusText() {
-    DispatchQueue.main.async { textFocused = true }
+    DispatchQueue.main.async { textFocus = model.editingID }
   }
 
   private func itemDrag(_ item: BoardItem) -> some Gesture {
@@ -993,18 +1263,21 @@ struct BoardEditorView: View {
             ? model.boardPoint(value.startLocation)
             : CGPoint(x: item.rect.midX, y: item.rect.midY)
           arrowDraft = (
-            item.kind == .arrow ? nil : item.id, start, model.boardPoint(value.location)
+            item.kind == .arrow ? nil : item.id, start, model.boardPoint(value.location), nil
           )
           return
         }
         guard model.editingID != item.id else { return }
         if dragging.isEmpty {
           if !model.selection.contains(item.id) { model.selection = [item.id] }
-          dragging = model.carried(by: model.selection)
+          // Option-drag leaves the original where it is and moves a copy.
+          if NSEvent.modifierFlags.contains(.option) { model.duplicateSelection(shift: .zero) }
+          dragging = model.board.carried(by: model.selection)
         }
         dragOffset = CGSize(
           width: value.translation.width / model.scale,
           height: value.translation.height / model.scale)
+        lineUp()
       }
       .onEnded { value in
         if model.tool == .arrow {
@@ -1015,6 +1288,7 @@ struct BoardEditorView: View {
         let delta = CGSize(width: dragOffset.width.rounded(), height: dragOffset.height.rounded())
         dragging = []
         dragOffset = .zero
+        guides = []
         guard !moved.isEmpty, delta != .zero else { return }
         model.mutate { board in
           for index in board.items.indices where moved.contains(board.items[index].id) {
@@ -1028,10 +1302,34 @@ struct BoardEditorView: View {
       }
   }
 
+  /// Nudges the drag onto the edges and middles of what is nearby. ⌘ holds it off.
+  private func lineUp() {
+    guides = []
+    let solid = dragging.filter { model.board.item($0)?.kind != .arrow }
+    guard !NSEvent.modifierFlags.contains(.command), let box = model.board.bounds(of: solid)
+    else { return }
+    let visible = model.visibleArea
+    let others = model.board.items.filter {
+      $0.kind != .arrow && !dragging.contains($0.id) && $0.rect.intersects(visible)
+    }
+    let result = BoardSnap.settle(
+      box.offsetBy(dx: dragOffset.width, dy: dragOffset.height), among: others.map(\.rect),
+      tolerance: 6 / model.scale)
+    dragOffset.width += result.nudge.width
+    dragOffset.height += result.nudge.height
+    guides = result.guides
+  }
+
   private func finishArrow(at point: CGPoint) {
     guard let draft = arrowDraft else { return }
     arrowDraft = nil
     let target = model.item(at: point, excluding: draft.from)
+    if let from = draft.from, let side = draft.side, target == nil || target?.kind == .frame {
+      // Let go on empty board: carry on with another one there.
+      guard model.board.item(from)?.rect.contains(point) == false else { return }
+      if let id = model.branch(from: from, side: side, at: point) { beginEditingNew(id) }
+      return
+    }
     // Too short to be meant, unless it lands on something.
     let length = hypot(point.x - draft.start.x, point.y - draft.start.y)
     guard target != nil || length > 24 else { return }
@@ -1054,19 +1352,21 @@ struct BoardEditorView: View {
       .onChanged { value in
         boardFocused = true
         if panning {
-          let start = panStart ?? model.offset
-          panStart = start
-          model.offset = CGSize(
-            width: start.width + value.translation.width,
-            height: start.height + value.translation.height)
+          let last = panStart ?? .zero
+          panStart = value.translation
+          model.pan(
+            by: CGSize(
+              width: value.translation.width - last.width,
+              height: value.translation.height - last.height))
           return
         }
         if model.tool == .arrow {
           arrowDraft = (
-            nil, model.boardPoint(value.startLocation), model.boardPoint(value.location)
+            nil, model.boardPoint(value.startLocation), model.boardPoint(value.location), nil
           )
           return
         }
+        model.camera.pointer = nil
         marquee = CGRect(
           x: min(value.startLocation.x, value.location.x),
           y: min(value.startLocation.y, value.location.y),
@@ -1086,7 +1386,9 @@ struct BoardEditorView: View {
         marquee = nil
         let area = model.boardRect(box)
         if let makes = model.tool.makes {
-          let id = model.add(makes.kind, shape: makes.shape, rect: area)
+          let id = model.add(
+            makes.kind, shape: makes.shape, rect: area,
+            tint: makes.kind == .note ? model.noteTint : nil)
           model.tool = .select
           beginEditingNew(id)
           return
@@ -1114,17 +1416,15 @@ struct BoardEditorView: View {
     boardFocused = true
     model.commitEditing()
     let point = model.boardPoint(location)
-    if let makes = model.tool.makes {
-      let id = model.add(makes.kind, shape: makes.shape, centredAt: point)
-      model.tool = .select
-      beginEditingNew(id)
+    if model.tool.makes != nil {
+      place(model.tool, at: location)
       return
     }
     let now = Date()
     let isDouble = lastTap.id == nil && now.timeIntervalSince(lastTap.at) < 0.4
     lastTap = (nil, isDouble ? .distantPast : now)
     if isDouble, model.tool == .select {
-      let id = model.add(.note, centredAt: point)
+      let id = model.add(.note, centredAt: point, tint: model.noteTint)
       beginEditingNew(id)
       return
     }
@@ -1155,7 +1455,6 @@ struct BoardEditorView: View {
       focusText()
       return .handled
     case .leftArrow, .rightArrow, .upArrow, .downArrow:
-      guard !model.selection.isEmpty else { return .ignored }
       let step: Double = press.modifiers.contains(.shift) ? 20 : 4
       let delta: (Double, Double) =
         switch press.key {
@@ -1164,7 +1463,12 @@ struct BoardEditorView: View {
         case .upArrow: (0, -step)
         default: (0, step)
         }
-      let moving = model.carried(by: model.selection)
+      guard !model.selection.isEmpty else {
+        // Nothing chosen: the arrows look around instead, the view moving the way they point.
+        model.pan(by: CGSize(width: -delta.0 * 15, height: -delta.1 * 15))
+        return .handled
+      }
+      let moving = model.board.carried(by: model.selection)
       model.mutate { board in
         for index in board.items.indices where moving.contains(board.items[index].id) {
           board.items[index].x += delta.0
@@ -1187,23 +1491,45 @@ struct BoardEditorView: View {
         model.duplicateSelection()
         return .handled
       case "0":
-        model.fit()
+        model.zoom(to: 1, animated: true)
         return .handled
       case "=", "+":
-        model.zoom(to: model.scale * 1.25)
+        model.zoom(to: model.scale * 1.25, animated: true)
         return .handled
       case "-":
-        model.zoom(to: model.scale / 1.25)
+        model.zoom(to: model.scale / 1.25, animated: true)
         return .handled
       default: return .ignored
       }
     }
     guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
+    switch character {
+    case "1", "!":
+      model.fit(animated: true)
+      return .handled
+    case "2", "@":
+      model.zoom(toItems: model.selection)
+      return .handled
+    case "=", "+":
+      model.zoom(to: model.scale * 1.25, animated: true)
+      return .handled
+    case "-":
+      model.zoom(to: model.scale / 1.25, animated: true)
+      return .handled
+    case "m":
+      showsMinimap.toggle()
+      return .handled
+    case "s":
+      model.tool = model.lastShape
+      return .handled
+    default: break
+    }
     let tools: [String: BoardTool] = [
       "v": .select, "h": .hand, "n": .note, "t": .text, "r": .rectangle, "o": .ellipse,
       "d": .diamond, "f": .frame, "a": .arrow,
     ]
     if let tool = tools[character] {
+      if tool.isShape { model.lastShape = tool }
       model.tool = tool
       return .handled
     }
@@ -1330,7 +1656,7 @@ struct BoardEditorView: View {
     }
     Divider()
     Button("Select all") { model.selection = Set(model.board.items.map(\.id)) }
-    Button("Fit the whole board") { model.fit() }
+    Button("Fit the whole board") { model.fit(animated: true) }
   }
 
   // MARK: Loading
@@ -1347,7 +1673,8 @@ struct BoardEditorView: View {
       loadError = "Couldn’t open: \(error.localizedDescription)"
     }
     model.fit()
-    boardFocused = true
+    // Straight after appearing the board cannot take the keyboard yet.
+    DispatchQueue.main.async { boardFocused = true }
   }
 
   private func reloadFromDisk() {
@@ -1357,7 +1684,7 @@ struct BoardEditorView: View {
       loadError = nil
       // The first things an agent puts on an empty board should be in view.
       if wasEmpty, !model.board.items.isEmpty {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { model.fit() }
+        model.fit(animated: true)
       }
     } catch {
       loadError = "Couldn’t open: \(error.localizedDescription)"
@@ -1368,7 +1695,7 @@ struct BoardEditorView: View {
 // MARK: - Drawing
 
 /// One item's look, without its place or gestures, so the board and its picture export share it.
-struct BoardItemBody: View {
+struct BoardItemBody: View, Equatable {
   let item: BoardItem
   let scale: CGFloat
   let palette: OttoPalette
@@ -1376,6 +1703,12 @@ struct BoardItemBody: View {
   var touched = false
   /// The text field shown in place of the words while the person is typing.
   var editor: AnyView?
+
+  /// Lets an unchanged item skip drawing while something else on the board is dragged.
+  nonisolated static func == (a: Self, b: Self) -> Bool {
+    a.item == b.item && a.scale == b.scale && a.palette == b.palette && a.selected == b.selected
+      && a.touched == b.touched && a.editor == nil && b.editor == nil
+  }
 
   private static var noteInk: Color { Color(red: 0.11, green: 0.11, blue: 0.10) }
 
@@ -1577,97 +1910,6 @@ struct BoardArrowShape: Shape {
       path.addLine(to: CGPoint(x: end.x + cos(wing) * head, y: end.y + sin(wing) * head))
     }
     return path
-  }
-}
-
-/// The dot grid behind the board. It thins out when zoomed far away so it never turns to noise.
-struct BoardDots: View {
-  let scale: CGFloat
-  let offset: CGSize
-  let colour: Color
-
-  var body: some View {
-    Canvas { context, size in
-      var step = 24 * scale
-      while step < 14 { step *= 2 }
-      let startX = offset.width.truncatingRemainder(dividingBy: step)
-      let startY = offset.height.truncatingRemainder(dividingBy: step)
-      var path = Path()
-      var y = startY - step
-      while y < size.height + step {
-        var x = startX - step
-        while x < size.width + step {
-          path.addEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
-          x += step
-        }
-        y += step
-      }
-      context.fill(path, with: .color(colour))
-    }
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
-  }
-}
-
-/// Scrolling moves the board and ⌘-scroll or a pinch zooms it. SwiftUI has no scroll-wheel
-/// handler, so a quiet AppKit view watches the events that land on it.
-struct BoardScrollCatcher: NSViewRepresentable {
-  let onScroll: (CGSize) -> Void
-  let onZoom: (CGFloat, CGPoint) -> Void
-
-  func makeNSView(context: Context) -> CatcherView {
-    let view = CatcherView()
-    view.onScroll = onScroll
-    view.onZoom = onZoom
-    return view
-  }
-
-  func updateNSView(_ view: CatcherView, context: Context) {
-    view.onScroll = onScroll
-    view.onZoom = onZoom
-  }
-
-  static func dismantleNSView(_ view: CatcherView, coordinator: ()) { view.stop() }
-
-  final class CatcherView: NSView {
-    var onScroll: ((CGSize) -> Void)?
-    var onZoom: ((CGFloat, CGPoint) -> Void)?
-    private var monitor: Any?
-
-    override var isFlipped: Bool { true }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      stop()
-      guard window != nil else { return }
-      monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
-        [weak self] event in
-        guard let self, self.handles(event) else { return event }
-        let point = self.convert(event.locationInWindow, from: nil)
-        if event.type == .magnify {
-          self.onZoom?(1 + event.magnification, point)
-        } else if event.modifierFlags.contains(.command) {
-          let amount =
-            event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 8
-          self.onZoom?(exp(amount * 0.01), point)
-        } else {
-          let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
-          self.onScroll?(
-            CGSize(width: event.scrollingDeltaX * factor, height: event.scrollingDeltaY * factor))
-        }
-        return nil
-      }
-    }
-
-    private func handles(_ event: NSEvent) -> Bool {
-      guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
-      return bounds.contains(convert(event.locationInWindow, from: nil))
-    }
-
-    func stop() {
-      if let monitor { NSEvent.removeMonitor(monitor) }
-      monitor = nil
-    }
   }
 }
 
