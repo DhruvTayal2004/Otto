@@ -20,6 +20,20 @@ struct BoardCameraReader<Content: View>: View {
   var body: some View { content(store.value) }
 }
 
+/// The words being typed. Its own object for the same reason: a letter redraws only its field.
+@MainActor
+final class BoardDraftStore: ObservableObject {
+  @Published var text = ""
+}
+
+/// Rebuilds its field when the words change, without the board rebuilding.
+struct BoardDraftReader<Content: View>: View {
+  @ObservedObject var store: BoardDraftStore
+  @ViewBuilder let content: () -> Content
+
+  var body: some View { content() }
+}
+
 /// Moves the drawn items as one picture. They are laid out at `renderScale`; between that and
 /// the live zoom the picture is stretched, which is what keeps a pinch smooth.
 struct BoardWorld<Content: View>: View {
@@ -142,15 +156,25 @@ struct BoardMinimap: View {
   }
 }
 
+/// Lets the board keep what is typed in the moment before a note it opened has the keyboard.
+@MainActor
+final class BoardKeyHold {
+  fileprivate(set) weak var view: BoardScrollCatcher.CatcherView?
+
+  func start() { view?.holdKeys() }
+}
+
 /// Watches the wheel, trackpad and middle button over the board. SwiftUI has no handler for
 /// them, so a quiet AppKit view listens to the events that land on it.
 struct BoardScrollCatcher: NSViewRepresentable {
+  let keys: BoardKeyHold
   let onScroll: (BoardScroll, CGPoint) -> Void
   /// A two-finger double tap.
   let onSmartZoom: (CGPoint) -> Void
 
   func makeNSView(context: Context) -> CatcherView {
     let view = CatcherView()
+    keys.view = view
     updateNSView(view, context: context)
     return view
   }
@@ -218,6 +242,53 @@ struct BoardScrollCatcher: NSViewRepresentable {
     }
 
     static let wheelZoomsKey = "board.wheelZooms"
+
+    // MARK: Keys typed while a note opens
+
+    private var held: [NSEvent]?
+    private var givingUp: Task<Void, Never>?
+
+    override var acceptsFirstResponder: Bool { held != nil }
+
+    /// Takes the keyboard until the note being opened asks for it, then types what came meanwhile.
+    func holdKeys() {
+      guard let window, held == nil else { return }
+      held = []
+      guard window.makeFirstResponder(self) else {
+        held = nil
+        return
+      }
+      // Never keep the keyboard if the note went away before it could take it.
+      givingUp = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled, let self, self.window?.firstResponder === self else { return }
+        self.window?.makeFirstResponder(nil)
+      }
+    }
+
+    override func keyDown(with event: NSEvent) {
+      if held != nil { held?.append(event) } else { super.keyDown(with: event) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+      givingUp?.cancel()
+      let typed = held ?? []
+      held = nil
+      if !typed.isEmpty {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, let window = self.window else { return }
+          for event in typed {
+            // Words only: never let them reach the board, where letters and Delete do things.
+            // A Tab among them opens another note, and the rest wait for that one.
+            guard window.firstResponder is NSTextView || window.firstResponder === self else {
+              return
+            }
+            window.sendEvent(event)
+          }
+        }
+      }
+      return super.resignFirstResponder()
+    }
 
     func stop() {
       if let monitor { NSEvent.removeMonitor(monitor) }

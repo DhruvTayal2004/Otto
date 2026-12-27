@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import OttoCore
 import OttoModels
 import SwiftUI
@@ -139,6 +140,27 @@ final class BoardHarness {
           isARepeat: false, keyCode: code)!)
     }
     try await settle(50)
+  }
+
+  /// Types with a fixed gap between keys, as a quick typist does, without letting the board rest.
+  func type(_ text: String, gap: Int) async throws {
+    let codes: [Character: UInt16] = ["\t": 48, "\r": 36, " ": 49]
+    for character in text {
+      for type in [NSEvent.EventType.keyDown, .keyUp] {
+        window.sendEvent(
+          NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: String(character),
+            charactersIgnoringModifiers: String(character), isARepeat: false,
+            keyCode: codes[character] ?? 0)!)
+      }
+      if gap > 0 { try await Task.sleep(for: .milliseconds(gap)) }
+    }
+  }
+
+  func waitForTyping(_ words: String) async throws {
+    for _ in 0..<60 where model.draft != words { try await settle(50) }
   }
 
   /// Sends a wheel, trackpad or pinch event to the board. True when the board took it.
@@ -421,6 +443,58 @@ struct BoardEditorTests {
     try await board.key("\r", code: 36)
     #expect(try board.board.items.last?.text == "Next")
     #expect(board.model.editingID == nil)
+  }
+
+  @Test("Quick typing after Tab all lands in the right note", arguments: [0, 10, 30], [2, 150])
+  func quickTyping(gap: Int, notes: Int) async throws {
+    var start = two()
+    for index in 2..<notes {
+      start.items.append(
+        BoardItem(
+          id: start.issueID(), kind: .note, text: "Idea \(index)",
+          x: Double(index % 20) * 200, y: 400 + Double(index / 20) * 140))
+    }
+    let board = try BoardHarness(start)
+    defer { board.close() }
+    try await board.settle(300)
+    try await board.click(board.place(CGPoint(x: 90, y: 60)))
+    try await board.type("\rquick\tbrown fox\tjumps", gap: gap)
+    try await board.waitForTyping("jumps")
+    #expect(board.model.draft == "jumps")
+    try await board.type("\r", gap: 0)
+    try await board.settle(50)
+    let words = try board.board.items.map(\.text)
+    #expect(words.first?.hasSuffix("quick") == true)
+    #expect(words.suffix(2) == ["brown fox", "jumps"])
+    #expect(words.count == notes + 2)
+  }
+
+  @Test("Typing a letter redraws the note, not the whole board")
+  func typingIsLight() async throws {
+    let board = try BoardHarness(two())
+    defer { board.close() }
+    try await board.settle(300)
+    board.model.beginEditing("a")
+    var redraws = 0
+    let watching = board.model.objectWillChange.sink { redraws += 1 }
+    defer { watching.cancel() }
+    board.model.draft = "Short"
+    #expect(redraws == 0)
+    board.model.draft = String(repeating: "Plenty of words to fit on here. ", count: 14)
+    #expect(redraws == 1)
+  }
+
+  @Test("Choosing Edit text on an open note keeps what was typed")
+  func editingAgain() async throws {
+    let board = try BoardHarness(two())
+    defer { board.close() }
+    try await board.settle()
+    board.model.beginEditing("a")
+    board.model.draft = "New words"
+    board.model.beginEditing("a")
+    #expect(board.model.draft == "New words")
+    board.model.commitEditing()
+    #expect(try board.board.item("a")?.text == "New words")
   }
 
   @Test("A long note grows to hold its words and an untouched one keeps its size")

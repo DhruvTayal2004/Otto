@@ -94,7 +94,17 @@ final class BoardModel: ObservableObject {
   @Published var selection: Set<String> = []
   @Published var tool: BoardTool = .select
   @Published var editingID: String?
-  @Published var draft = ""
+  let words = BoardDraftStore()
+  /// The words being typed. The board is only drawn again when they need more room.
+  var draft: String {
+    get { words.text }
+    set {
+      words.text = newValue
+      fitDraft()
+    }
+  }
+  /// The room the words being typed need.
+  @Published private var draftSize: CGSize?
   /// The colour the next sticky note gets: the last one the person chose.
   @Published var noteTint: BoardItem.Tint = .yellow
   /// The shape the Shape button makes: the last one the person chose.
@@ -302,11 +312,20 @@ final class BoardModel: ObservableObject {
   }
 
   func beginEditing(_ id: String) {
-    guard let item = board.item(id) else { return }
+    // Already open: starting over would bring back the words from before.
+    guard editingID != id, let item = board.item(id) else { return }
     commitEditing()
     draft = item.text
     editingID = id
+    fitDraft()
     selection = [id]
+  }
+
+  private func fitDraft() {
+    var typed = editingID.flatMap(board.item)
+    typed?.text = draft
+    let size = typed.map(BoardTextFit.size)
+    if size != draftSize { draftSize = size }
   }
 
   func commitEditing() {
@@ -457,6 +476,7 @@ struct BoardEditorView: View {
   @FocusState private var boardFocused: Bool
   /// The item whose words have the keyboard.
   @FocusState private var textFocus: String?
+  @State private var keyHold = BoardKeyHold()
 
   private var touched: Set<String> { office.agentTouched[file.path] ?? [] }
 
@@ -746,6 +766,7 @@ struct BoardEditorView: View {
     .background(palette.ink.opacity(0.10))
     .background(
       BoardScrollCatcher(
+        keys: keyHold,
         onScroll: { scroll, point in model.handle(scroll, at: point) },
         onSmartZoom: { point in
           if model.scale < 0.95 {
@@ -1067,19 +1088,21 @@ struct BoardEditorView: View {
       touched: touched.contains(item.id),
       editor: editing
         ? AnyView(
-          TextField("", text: $model.draft, axis: .vertical)
-            .textFieldStyle(.plain)
-            .focused($textFocus, equals: item.id)
-            .onSubmit { model.commitEditing() }
-            .onKeyPress(.tab) {
-              guard let next = model.editingID.flatMap(noteAfter) else { return .ignored }
-              beginEditingNew(next)
-              return .handled
-            }
-            .onKeyPress(.escape) {
-              model.commitEditing()
-              return .handled
-            }) : nil
+          BoardDraftReader(store: model.words) {
+            TextField("", text: typing(into: item.id), axis: .vertical)
+          }
+          .textFieldStyle(.plain)
+          .focused($textFocus, equals: item.id)
+          .onSubmit { model.commitEditing() }
+          .onKeyPress(.tab) {
+            guard let next = model.editingID.flatMap(noteAfter) else { return .ignored }
+            beginEditingNew(next)
+            return .handled
+          }
+          .onKeyPress(.escape) {
+            model.commitEditing()
+            return .handled
+          }) : nil
     )
     .equatable()
     .frame(width: rect.width, height: rect.height)
@@ -1199,16 +1222,18 @@ struct BoardEditorView: View {
             .onTapGesture { itemTap(arrow) }
             .contextMenu { itemMenu(arrow) }
           if model.editingID == arrow.id {
-            TextField("Label", text: $model.draft)
-              .textFieldStyle(.plain)
-              .font(.ottoDisplay(max(9, 11.5 * scale)))
-              .multilineTextAlignment(.center)
-              .focused($textFocus, equals: arrow.id)
-              .onSubmit { model.commitEditing() }
-              .frame(width: 140)
-              .padding(.horizontal, 6).padding(.vertical, 2)
-              .background(palette.surface, in: Capsule())
-              .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+            BoardDraftReader(store: model.words) {
+              TextField("Label", text: typing(into: arrow.id))
+            }
+            .textFieldStyle(.plain)
+            .font(.ottoDisplay(max(9, 11.5 * scale)))
+            .multilineTextAlignment(.center)
+            .focused($textFocus, equals: arrow.id)
+            .onSubmit { model.commitEditing() }
+            .frame(width: 140)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(palette.surface, in: Capsule())
+            .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
           } else if !arrow.text.isEmpty {
             Text(arrow.text)
               .font(.ottoDisplay(max(8, 11.5 * scale)))
@@ -1249,7 +1274,17 @@ struct BoardEditorView: View {
     }
   }
 
+  /// What is being typed into one item. A field on its way out can no longer change the words
+  /// of the one opened after it.
+  private func typing(into id: String) -> Binding<String> {
+    Binding(
+      get: { model.draft },
+      set: { if model.editingID == id { model.draft = $0 } })
+  }
+
   private func focusText() {
+    guard textFocus == nil || textFocus != model.editingID else { return }
+    keyHold.start()
     DispatchQueue.main.async { textFocus = model.editingID }
   }
 
